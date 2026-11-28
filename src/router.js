@@ -3,113 +3,154 @@
  * Parses URLs in the format: /[format]/[provider]/[endpoint]
  */
 
-import { isValidFormat, isValidProvider } from './config.js';
+import { isValidFormat, isValidProvider, getAllFormats, getAllProviders } from './config.js';
 import { extractApiKey } from './utils.js';
 
 /**
- * Parse the request URL and extract routing information
- * @param {URL} url - Request URL
- * @returns {Object} Parsed route information
+ * Parse the request URL and extract routing information.
+ * @param {URL} url
+ * @returns {Object}
  */
 export function parseRoute(url) {
-    const pathname = url.pathname;
+	const pathname = url.pathname;
 
-    // Remove leading slash and split path
-    const parts = pathname.replace(/^\/+/, '').split('/');
+	// Guard against path traversal or encoded traversal sequences
+	let decodedPath = pathname;
+	try {
+		decodedPath = decodeURIComponent(pathname);
+	} catch {
+		return {
+			valid: false,
+			status: 400,
+			code: 'invalid_request',
+			error: 'Malformed URL path encoding.',
+		};
+	}
 
-    if (parts.length < 3) {
-        return {
-            valid: false,
-            error: 'Invalid URL format. Expected: /[format]/[provider]/[endpoint]'
-        };
-    }
+	if (decodedPath.includes('..') || decodedPath.includes('\\') || decodedPath.includes('\0')) {
+		return {
+			valid: false,
+			status: 400,
+			code: 'invalid_request',
+			error: 'Invalid path: path traversal is not allowed.',
+		};
+	}
 
-    const [format, provider, ...endpointParts] = parts;
-    const endpoint = '/' + endpointParts.join('/');
+	const parts = pathname.replace(/^\/+/, '').split('/').filter(Boolean);
+	if (parts.length < 3) {
+		return {
+			valid: false,
+			status: 400,
+			code: 'invalid_request',
+			error: 'Invalid URL format. Expected: /[format]/[provider]/[endpoint]',
+		};
+	}
 
-    // Validate format and provider
-    if (!isValidFormat(format)) {
-        return {
-            valid: false,
-            error: `Unsupported format: ${format}. Supported formats: openai, gemini, claude`
-        };
-    }
+	const [rawFormat, rawProvider, ...endpointParts] = parts;
+	const format = rawFormat.toLowerCase();
+	const provider = rawProvider.toLowerCase();
+	const endpoint = '/' + endpointParts.join('/');
 
-    if (!isValidProvider(provider)) {
-        return {
-            valid: false,
-            error: `Unsupported provider: ${provider}. Supported providers: openai, gemini, claude`
-        };
-    }
+	if (!isValidFormat(format)) {
+		return {
+			valid: false,
+			status: 400,
+			code: 'unsupported_format',
+			error: `Unsupported format: ${rawFormat}. Supported formats: ${getAllFormats().join(', ')}`,
+		};
+	}
 
-    return {
-        valid: true,
-        format: format.toLowerCase(),
-        provider: provider.toLowerCase(),
-        endpoint,
-        query: Object.fromEntries(url.searchParams)
-    };
+	if (!isValidProvider(provider)) {
+		return {
+			valid: false,
+			status: 400,
+			code: 'unsupported_provider',
+			error: `Unsupported provider: ${rawProvider}. Supported providers: ${getAllProviders().join(', ')}`,
+		};
+	}
+
+	const query = Object.fromEntries(url.searchParams);
+	delete query.key;
+
+	return {
+		valid: true,
+		format,
+		provider,
+		endpoint,
+		query,
+	};
 }
 
 /**
- * Validate the incoming request
- * @param {Request} request - Incoming request
- * @returns {Object} Validation result
+ * Validate HTTP method and API key on the incoming request.
+ * @param {Request} request
+ * @returns {Object}
  */
 export function validateRequest(request) {
-    // Extract API key
-    const apiKey = extractApiKey(request);
+	const method = request.method.toUpperCase();
+	if (!['GET', 'POST', 'OPTIONS'].includes(method)) {
+		return {
+			valid: false,
+			status: 405,
+			code: 'method_not_allowed',
+			error: `Unsupported HTTP method: ${method}. Allowed methods: GET, POST, OPTIONS`,
+		};
+	}
 
-    if (!apiKey) {
-        return {
-            valid: false,
-            error: 'Missing API key. Provide via Authorization header or x-api-key header.'
-        };
-    }
+	const apiKey = extractApiKey(request);
+	if (!apiKey) {
+		return {
+			valid: false,
+			status: 401,
+			code: 'missing_api_key',
+			error: 'Missing API key. Provide via Authorization, x-api-key, x-goog-api-key header, or ?key= query param.',
+		};
+	}
 
-    // Validate HTTP method
-    const method = request.method.toUpperCase();
-    if (!['GET', 'POST', 'OPTIONS'].includes(method)) {
-        return {
-            valid: false,
-            error: `Unsupported HTTP method: ${method}`
-        };
-    }
+	const extraHeaders = {};
+	const anthropicVersion = request.headers.get('anthropic-version');
+	if (anthropicVersion) {
+		extraHeaders['anthropic-version'] = anthropicVersion;
+	}
+	const anthropicBeta = request.headers.get('anthropic-beta');
+	if (anthropicBeta) {
+		extraHeaders['anthropic-beta'] = anthropicBeta;
+	}
 
-    return {
-        valid: true,
-        apiKey,
-        method
-    };
+	return {
+		valid: true,
+		apiKey,
+		method,
+		extraHeaders,
+	};
 }
 
 /**
- * Parse and validate the complete request
- * @param {Request} request - Incoming request
- * @returns {Object} Complete routing information
+ * Parse and validate the complete request.
+ * @param {Request} request
+ * @returns {Object}
  */
 export function routeRequest(request) {
-    const url = new URL(request.url);
+	const url = new URL(request.url);
 
-    // Parse route
-    const route = parseRoute(url);
-    if (!route.valid) {
-        return route;
-    }
+	const route = parseRoute(url);
+	if (!route.valid) {
+		return route;
+	}
 
-    // Validate request
-    const validation = validateRequest(request);
-    if (!validation.valid) {
-        return validation;
-    }
+	const validation = validateRequest(request);
+	if (!validation.valid) {
+		return validation;
+	}
 
-    return {
-        valid: true,
-        format: route.format,
-        provider: route.provider,
-        endpoint: route.endpoint,
-        query: route.query,
-        apiKey: validation.apiKey,
-        method: validation.method
-    };
+	return {
+		valid: true,
+		format: route.format,
+		provider: route.provider,
+		endpoint: route.endpoint,
+		query: route.query,
+		apiKey: validation.apiKey,
+		method: validation.method,
+		extraHeaders: validation.extraHeaders,
+	};
 }

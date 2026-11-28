@@ -1,80 +1,78 @@
 /**
  * Provider Registry
-/**
- * Provider Registry
- * Central dispatcher for provider operations
+ * Central dispatcher for provider operations based on nativeFormat in config.js
  */
 
+import { getProvider } from '../config.js';
 import * as openaiProvider from './openai.js';
 import * as geminiProvider from './gemini.js';
 import * as claudeProvider from './claude.js';
-import * as genericOpenaiProvider from './generic-openai.js';
 
-const providers = {
-    openai: openaiProvider,
-    gemini: geminiProvider,
-    claude: claudeProvider,
-    // All OpenAI-compatible providers use the generic adapter
-    mistral: 'generic-openai',
-    cohere: 'generic-openai',
-    deepseek: 'generic-openai',
-    qwen: 'generic-openai',
-    glm: 'generic-openai',
-    ernie: 'generic-openai',
-    groq: 'generic-openai',
-    perplexity: 'generic-openai'
+const formatAdapters = {
+	openai: openaiProvider,
+	gemini: geminiProvider,
+	claude: claudeProvider,
 };
 
 /**
- * Get provider adapter
- * @param {string} providerName - Provider name
- * @returns {Object} Provider adapter
+ * Get provider adapter for a provider name.
+ * @param {string} providerName
+ * @returns {Object|null}
  */
 export function getProviderAdapter(providerName) {
-    const adapter = providers[providerName.toLowerCase()];
-
-    // If it's a string, use the generic adapter
-    if (adapter === 'generic-openai') {
-        return genericOpenaiProvider;
-    }
-
-    return adapter;
+	const config = getProvider(providerName);
+	if (!config) {
+		return null;
+	}
+	return formatAdapters[config.nativeFormat] || openaiProvider;
 }
 
 /**
- * Make request to a provider
- * @param {string} providerName - Provider name
- * @param {Object} requestBody - Request body
- * @param {string} apiKey - API key
- * @param {string} endpoint - Endpoint
- * @param {string} model - Model name (for providers that need it in the URL)
- * @returns {Promise<Response>} Response
+ * Make request to an upstream provider.
+ * @param {string} providerName
+ * @param {Object|null} requestBody
+ * @param {string} apiKey
+ * @param {string} endpoint
+ * @param {string|null} model
+ * @param {Object} [options]
+ * @returns {Promise<Response>}
  */
-export async function makeProviderRequest(providerName, requestBody, apiKey, endpoint, model) {
-    const adapter = getProviderAdapter(providerName);
-    if (!adapter) {
-        throw new Error(`Unknown provider: ${providerName}`);
-    }
+export async function makeProviderRequest(providerName, requestBody, apiKey, endpoint, model, options = {}) {
+	const config = getProvider(providerName);
+	const adapter = getProviderAdapter(providerName);
 
-    // For generic OpenAI adapter, pass the provider name
-    if (adapter === genericOpenaiProvider) {
-        return await adapter.makeRequest(providerName, requestBody, apiKey, endpoint, model);
-    }
+	if (!config || !adapter) {
+		throw new Error(`Unknown provider: ${providerName}`);
+	}
 
-    return await adapter.makeRequest(requestBody, apiKey, endpoint, model);
+	if (config.nativeFormat === 'openai') {
+		return await adapter.makeRequest(providerName, requestBody, apiKey, endpoint, options);
+	}
+
+	if (config.nativeFormat === 'gemini') {
+		return await adapter.makeRequest(requestBody, apiKey, endpoint, model, options);
+	}
+
+	return await adapter.makeRequest(requestBody, apiKey, endpoint, options);
 }
 
 /**
- * Process provider response
- * @param {string} providerName - Provider name
- * @param {Response} response - Fetch response
- * @returns {Promise<Object>} Processed response
+ * Process non-streaming provider response.
+ * @param {string} providerName
+ * @param {Response} response
+ * @returns {Promise<Object>}
  */
 export async function processProviderResponse(providerName, response) {
-    const adapter = getProviderAdapter(providerName);
-    if (!adapter) {
-        throw new Error(`Unknown provider: ${providerName}`);
-    }
+	const config = getProvider(providerName);
+	const adapter = getProviderAdapter(providerName);
 
-    return await adapter.processResponse(response);
+	if (!config || !adapter) {
+		throw new Error(`Unknown provider: ${providerName}`);
+	}
+
+	if (config.nativeFormat === 'openai') {
+		return await adapter.processResponse(response, providerName);
+	}
+
+	return await adapter.processResponse(response);
 }

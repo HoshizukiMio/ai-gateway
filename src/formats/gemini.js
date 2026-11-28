@@ -1,174 +1,426 @@
 /**
- * Gemini Format Converter
- * Handles conversion to/from Google Gemini API format
+ * Google Gemini Format Converter
+ * Handles conversion from Gemini format to OpenAI/Claude requests,
+ * and from OpenAI/Claude responses back to Gemini format.
  */
 
-import { deepClone } from '../utils.js';
+import { deepClone, generateId, safeJsonParse } from '../utils.js';
+import {
+	openAIFinishToGemini,
+	claudeStopToGemini,
+	mergeConsecutiveClaudeMessages,
+	normalizeContentToText,
+} from './helpers.js';
 
 /**
- * Convert Gemini format to OpenAI format
- * @param {Object} geminiRequest - Gemini format request
- * @returns {Object} OpenAI format request
+ * Convert Gemini parts array into OpenAI content (string or multimodal array) plus tool calls/results.
+ * @param {Array<Object>} parts
+ * @returns {{ contentParts: Array, functionCalls: Array, functionResponses: Array }}
+ */
+function inspectGeminiParts(parts = []) {
+	const contentParts = [];
+	const functionCalls = [];
+	const functionResponses = [];
+
+	for (const part of parts) {
+		if (!part) continue;
+		if (typeof part.text === 'string') {
+			contentParts.push({ type: 'text', text: part.text });
+		} else if (part.inlineData) {
+			contentParts.push({
+				type: 'image_url',
+				image_url: {
+					url: `data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`,
+				},
+			});
+		} else if (part.fileData?.fileUri) {
+			contentParts.push({
+				type: 'image_url',
+				image_url: { url: part.fileData.fileUri },
+			});
+		} else if (part.functionCall) {
+			functionCalls.push(part.functionCall);
+		} else if (part.functionResponse) {
+			functionResponses.push(part.functionResponse);
+		}
+	}
+
+	return { contentParts, functionCalls, functionResponses };
+}
+
+/**
+ * Convert Gemini generateContent request to OpenAI Chat Completions format.
+ * @param {Object} geminiRequest
+ * @returns {Object}
  */
 export function toOpenAI(geminiRequest) {
-    const { contents, generationConfig, ...rest } = geminiRequest;
+	if (!Array.isArray(geminiRequest?.contents)) {
+		throw new Error('Invalid Gemini request: "contents" must be an array');
+	}
 
-    // Convert contents to OpenAI messages format
-    const messages = contents.map(content => {
-        const role = content.role === 'model' ? 'assistant' : 'user';
-        const text = content.parts?.[0]?.text || '';
-        return {
-            role,
-            content: text
-        };
-    });
+	const { contents, systemInstruction, generationConfig, tools, toolConfig } = geminiRequest;
+	const messages = [];
 
-    const openaiRequest = {
-        messages
-    };
+	if (systemInstruction?.parts) {
+		const sysText = systemInstruction.parts.map((p) => p.text || '').join('\n');
+		if (sysText) {
+			messages.push({ role: 'system', content: sysText });
+		}
+	}
 
-    if (generationConfig?.temperature !== undefined) {
-        openaiRequest.temperature = generationConfig.temperature;
-    }
+	const pendingToolIds = new Map();
 
-    if (generationConfig?.maxOutputTokens !== undefined) {
-        openaiRequest.max_tokens = generationConfig.maxOutputTokens;
-    }
+	for (const item of contents) {
+		if (!item) continue;
+		const role = item.role === 'model' ? 'assistant' : 'user';
+		const { contentParts, functionCalls, functionResponses } = inspectGeminiParts(item.parts || []);
 
-    return openaiRequest;
+		if (functionResponses.length > 0) {
+			for (const fr of functionResponses) {
+				const callId = pendingToolIds.get(fr.name) || generateId('call');
+				messages.push({
+					role: 'tool',
+					tool_call_id: callId,
+					name: fr.name,
+					content: JSON.stringify(fr.response ?? {}),
+				});
+			}
+			if (contentParts.length === 0 && functionCalls.length === 0) {
+				continue;
+			}
+		}
+
+		const openAIContent =
+			contentParts.length === 0
+				? functionCalls.length > 0
+					? null
+					: ''
+				: contentParts.every((p) => p.type === 'text')
+					? contentParts.map((p) => p.text).join('')
+					: contentParts;
+
+		const message = { role, content: openAIContent };
+
+		if (functionCalls.length > 0) {
+			message.tool_calls = functionCalls.map((fc) => {
+				const id = generateId('call');
+				pendingToolIds.set(fc.name, id);
+				return {
+					id,
+					type: 'function',
+					function: {
+						name: fc.name,
+						arguments: JSON.stringify(fc.args || {}),
+					},
+				};
+			});
+		}
+
+		messages.push(message);
+	}
+
+	const openaiRequest = { messages };
+
+	if (generationConfig?.temperature !== undefined) {
+		openaiRequest.temperature = generationConfig.temperature;
+	}
+	if (generationConfig?.topP !== undefined) {
+		openaiRequest.top_p = generationConfig.topP;
+	}
+	if (generationConfig?.maxOutputTokens !== undefined) {
+		openaiRequest.max_tokens = generationConfig.maxOutputTokens;
+	}
+	if (generationConfig?.stopSequences !== undefined) {
+		openaiRequest.stop = generationConfig.stopSequences;
+	}
+	if (generationConfig?.responseMimeType === 'application/json') {
+		openaiRequest.response_format = { type: 'json_object' };
+	}
+
+	if (Array.isArray(tools) && tools.length > 0) {
+		const mapped = [];
+		for (const toolGroup of tools) {
+			for (const decl of toolGroup?.functionDeclarations || []) {
+				mapped.push({
+					type: 'function',
+					function: {
+						name: decl.name,
+						description: decl.description || '',
+						parameters: decl.parameters || { type: 'object', properties: {} },
+					},
+				});
+			}
+		}
+		if (mapped.length > 0) {
+			openaiRequest.tools = mapped;
+		}
+	}
+
+	const mode = toolConfig?.functionCallingConfig?.mode;
+	if (mode === 'NONE') openaiRequest.tool_choice = 'none';
+	else if (mode === 'AUTO') openaiRequest.tool_choice = 'auto';
+	else if (mode === 'ANY') {
+		const allowed = toolConfig?.functionCallingConfig?.allowedFunctionNames;
+		if (Array.isArray(allowed) && allowed.length === 1) {
+			openaiRequest.tool_choice = { type: 'function', function: { name: allowed[0] } };
+		} else {
+			openaiRequest.tool_choice = 'required';
+		}
+	}
+
+	return openaiRequest;
 }
 
 /**
- * Convert Gemini format to Claude format
- * @param {Object} geminiRequest - Gemini format request
- * @returns {Object} Claude format request
+ * Convert Gemini generateContent request to Claude Messages format.
+ * @param {Object} geminiRequest
+ * @returns {Object}
  */
 export function toClaude(geminiRequest) {
-    const { contents, generationConfig, ...rest } = geminiRequest;
+	if (!Array.isArray(geminiRequest?.contents)) {
+		throw new Error('Invalid Gemini request: "contents" must be an array');
+	}
 
-    // Convert to messages
-    const messages = contents
-        .filter(c => c.role !== 'system')
-        .map(content => {
-            const role = content.role === 'model' ? 'assistant' : 'user';
-            const text = content.parts?.[0]?.text || '';
-            return {
-                role,
-                content: text
-            };
-        });
+	const { contents, systemInstruction, generationConfig, tools, toolConfig } = geminiRequest;
+	const pendingToolIds = new Map();
+	const rawMessages = [];
 
-    const claudeRequest = {
-        messages,
-        max_tokens: generationConfig?.maxOutputTokens || 1024
-    };
+	for (const item of contents) {
+		if (!item || item.role === 'system') continue;
+		const role = item.role === 'model' ? 'assistant' : 'user';
+		const blocks = [];
 
-    if (generationConfig?.temperature !== undefined) {
-        claudeRequest.temperature = generationConfig.temperature;
-    }
+		for (const part of item.parts || []) {
+			if (!part) continue;
+			if (typeof part.text === 'string') {
+				blocks.push({ type: 'text', text: part.text });
+			} else if (part.inlineData) {
+				blocks.push({
+					type: 'image',
+					source: {
+						type: 'base64',
+						media_type: part.inlineData.mimeType || 'image/png',
+						data: part.inlineData.data,
+					},
+				});
+			} else if (part.fileData?.fileUri) {
+				blocks.push({
+					type: 'image',
+					source: { type: 'url', url: part.fileData.fileUri },
+				});
+			} else if (part.functionCall) {
+				const id = generateId('toolu');
+				pendingToolIds.set(part.functionCall.name, id);
+				blocks.push({
+					type: 'tool_use',
+					id,
+					name: part.functionCall.name,
+					input: part.functionCall.args || {},
+				});
+			} else if (part.functionResponse) {
+				const id = pendingToolIds.get(part.functionResponse.name) || generateId('toolu');
+				blocks.push({
+					type: 'tool_result',
+					tool_use_id: id,
+					content: JSON.stringify(part.functionResponse.response ?? {}),
+				});
+			}
+		}
 
-    return claudeRequest;
+		rawMessages.push({
+			role,
+			content: blocks.length > 0 ? blocks : [{ type: 'text', text: '' }],
+		});
+	}
+
+	const claudeRequest = {
+		messages: mergeConsecutiveClaudeMessages(rawMessages),
+		max_tokens: generationConfig?.maxOutputTokens || 4096,
+	};
+
+	if (systemInstruction?.parts) {
+		const sysText = systemInstruction.parts.map((p) => p.text || '').join('\n');
+		if (sysText) claudeRequest.system = sysText;
+	}
+
+	if (generationConfig?.temperature !== undefined) {
+		claudeRequest.temperature = generationConfig.temperature;
+	}
+	if (generationConfig?.topP !== undefined) {
+		claudeRequest.top_p = generationConfig.topP;
+	}
+	if (generationConfig?.stopSequences !== undefined) {
+		claudeRequest.stop_sequences = generationConfig.stopSequences;
+	}
+
+	if (Array.isArray(tools) && tools.length > 0) {
+		const mappedTools = [];
+		for (const group of tools) {
+			for (const decl of group?.functionDeclarations || []) {
+				mappedTools.push({
+					name: decl.name,
+					description: decl.description || '',
+					input_schema: decl.parameters || { type: 'object', properties: {} },
+				});
+			}
+		}
+		if (mappedTools.length > 0) {
+			claudeRequest.tools = mappedTools;
+		}
+	}
+
+	const mode = toolConfig?.functionCallingConfig?.mode;
+	if (mode === 'AUTO') claudeRequest.tool_choice = { type: 'auto' };
+	else if (mode === 'ANY') {
+		const allowed = toolConfig?.functionCallingConfig?.allowedFunctionNames;
+		if (Array.isArray(allowed) && allowed.length === 1) {
+			claudeRequest.tool_choice = { type: 'tool', name: allowed[0] };
+		} else {
+			claudeRequest.tool_choice = { type: 'any' };
+		}
+	}
+
+	return claudeRequest;
 }
 
 /**
- * Convert OpenAI response to Gemini format
- * @param {Object} openaiResponse - OpenAI format response
- * @returns {Object} Gemini format response
+ * Convert OpenAI response to Gemini generateContent format.
+ * @param {Object} openaiResponse
+ * @returns {Object}
  */
 export function fromOpenAI(openaiResponse) {
-    const choice = openaiResponse.choices?.[0];
+	const choice = openaiResponse.choices?.[0];
 
-    if (!choice) {
-        return {
-            candidates: [],
-            usageMetadata: {
-                promptTokenCount: 0,
-                candidatesTokenCount: 0,
-                totalTokenCount: 0
-            }
-        };
-    }
+	if (!choice) {
+		return {
+			candidates: [],
+			usageMetadata: {
+				promptTokenCount: openaiResponse.usage?.prompt_tokens || 0,
+				candidatesTokenCount: openaiResponse.usage?.completion_tokens || 0,
+				totalTokenCount: openaiResponse.usage?.total_tokens || 0,
+			},
+		};
+	}
 
-    const content = choice.message?.content || '';
+	const parts = [];
+	const text = normalizeContentToText(choice.message?.content);
+	if (text) {
+		parts.push({ text });
+	}
+	if (Array.isArray(choice.message?.tool_calls)) {
+		for (const tc of choice.message.tool_calls) {
+			if (!tc?.function?.name) continue;
+			parts.push({
+				functionCall: {
+					name: tc.function.name,
+					args: safeJsonParse(tc.function.arguments, {}),
+				},
+			});
+		}
+	}
+	if (parts.length === 0) {
+		parts.push({ text: '' });
+	}
 
-    return {
-        candidates: [
-            {
-                content: {
-                    parts: [{ text: content }],
-                    role: 'model'
-                },
-                finishReason: choice.finish_reason?.toUpperCase() || 'STOP',
-                index: 0
-            }
-        ],
-        usageMetadata: {
-            promptTokenCount: openaiResponse.usage?.prompt_tokens || 0,
-            candidatesTokenCount: openaiResponse.usage?.completion_tokens || 0,
-            totalTokenCount: openaiResponse.usage?.total_tokens || 0
-        }
-    };
+	return {
+		candidates: [
+			{
+				content: {
+					parts,
+					role: 'model',
+				},
+				finishReason: openAIFinishToGemini(choice.finish_reason),
+				index: 0,
+			},
+		],
+		usageMetadata: {
+			promptTokenCount: openaiResponse.usage?.prompt_tokens || 0,
+			candidatesTokenCount: openaiResponse.usage?.completion_tokens || 0,
+			totalTokenCount: openaiResponse.usage?.total_tokens || 0,
+		},
+	};
 }
 
 /**
- * Convert Claude response to Gemini format
- * @param {Object} claudeResponse - Claude format response
- * @returns {Object} Gemini format response
+ * Convert Claude Messages response to Gemini generateContent format.
+ * @param {Object} claudeResponse
+ * @returns {Object}
  */
 export function fromClaude(claudeResponse) {
-    const content = claudeResponse.content?.[0]?.text || '';
+	const blocks = Array.isArray(claudeResponse.content) ? claudeResponse.content : [];
+	const parts = [];
 
-    return {
-        candidates: [
-            {
-                content: {
-                    parts: [{ text: content }],
-                    role: 'model'
-                },
-                finishReason: claudeResponse.stop_reason?.toUpperCase() || 'STOP',
-                index: 0
-            }
-        ],
-        usageMetadata: {
-            promptTokenCount: claudeResponse.usage?.input_tokens || 0,
-            candidatesTokenCount: claudeResponse.usage?.output_tokens || 0,
-            totalTokenCount: (claudeResponse.usage?.input_tokens || 0) + (claudeResponse.usage?.output_tokens || 0)
-        }
-    };
+	for (const block of blocks) {
+		if (!block) continue;
+		if (block.type === 'text') {
+			parts.push({ text: block.text || '' });
+		} else if (block.type === 'tool_use') {
+			parts.push({
+				functionCall: {
+					name: block.name,
+					args: block.input || {},
+				},
+			});
+		}
+	}
+	if (parts.length === 0) {
+		parts.push({ text: '' });
+	}
+
+	const inputTokens = claudeResponse.usage?.input_tokens || 0;
+	const outputTokens = claudeResponse.usage?.output_tokens || 0;
+
+	return {
+		candidates: [
+			{
+				content: {
+					parts,
+					role: 'model',
+				},
+				finishReason: claudeStopToGemini(claudeResponse.stop_reason),
+				index: 0,
+			},
+		],
+		usageMetadata: {
+			promptTokenCount: inputTokens,
+			candidatesTokenCount: outputTokens,
+			totalTokenCount: inputTokens + outputTokens,
+		},
+	};
 }
 
 /**
- * Convert request to target provider format
- * @param {Object} request - Gemini format request
- * @param {string} targetProvider - Target provider name
- * @returns {Object} Converted request
+ * Convert a Gemini-formatted request to the target native format.
+ * @param {Object} request
+ * @param {string} targetFormat
+ * @returns {Object}
  */
-export function convertRequest(request, targetProvider) {
-    switch (targetProvider) {
-        case 'openai':
-            return toOpenAI(request);
-        case 'claude':
-            return toClaude(request);
-        case 'gemini':
-        default:
-            return deepClone(request);
-    }
+export function convertRequest(request, targetFormat) {
+	switch (targetFormat) {
+		case 'openai':
+			return toOpenAI(request);
+		case 'claude':
+			return toClaude(request);
+		case 'gemini':
+		default:
+			return deepClone(request);
+	}
 }
 
 /**
- * Convert response from provider to Gemini format
- * @param {Object} response - Provider response
- * @param {string} sourceProvider - Source provider name
- * @returns {Object} Gemini format response
+ * Convert a provider response from sourceFormat to Gemini format.
+ * @param {Object} response
+ * @param {string} sourceFormat
+ * @returns {Object}
  */
-export function convertResponse(response, sourceProvider) {
-    switch (sourceProvider) {
-        case 'openai':
-            return fromOpenAI(response);
-        case 'claude':
-            return fromClaude(response);
-        case 'gemini':
-        default:
-            return response;
-    }
+export function convertResponse(response, sourceFormat) {
+	switch (sourceFormat) {
+		case 'openai':
+			return fromOpenAI(response);
+		case 'claude':
+			return fromClaude(response);
+		case 'gemini':
+		default:
+			return response;
+	}
 }

@@ -1,22 +1,22 @@
-# AI Gateway - 多提供商多格式AI网关服务
+# AI Gateway v2.0 - 多提供商多格式 AI 网关服务
 
-基于 Cloudflare Workers 的统一 AI 网关服务，支持 **11 个 AI 提供商**（OpenAI、Google Gemini、Anthropic Claude、Mistral AI、Cohere、DeepSeek、Groq、Perplexity、通义千问、智谱AI、文心一言）并提供自动格式转换功能。
+基于 Cloudflare Workers 的统一 AI 网关服务，支持 **16 个主流 AI 提供商** 与 **OpenAI / Gemini / Claude** 三大协议之间的全双向转换（含实时 SSE 流式转换、Tool Calling、多模态图片与系统提示词）。
 
-## 特性
+## 核心特性
 
-- ✅ **多提供商支持**: 11 个主流 AI 提供商（国际 + 国内）
-- ✅ **多格式支持**: 自动转换不同 API 格式
-- ✅ **配置驱动**: 通过修改配置文件轻松添加新提供商
-- ✅ **无密钥存储**: 使用请求者的 API 密钥，不存储任何凭证
-- ✅ **IP 隐藏**: 通过 Cloudflare 代理隐藏请求者 IP
-- ✅ **CORS 支持**: 支持浏览器直接调用
+- **16 个主流 AI 提供商**: 涵盖国际（OpenAI、Gemini、Claude、Mistral、Cohere、Groq、Perplexity、OpenRouter、xAI）与国内（DeepSeek、通义千问 Qwen、智谱 GLM、百度文心 ERNIE、月之暗面 Kimi、硅基流动 SiliconFlow、火山方舟豆包）。
+- **全双向协议转换**: `openai` ↔ `gemini` ↔ `claude` 任意组合（含任意 OpenAI 兼容提供商）。
+- **完整流式 SSE 转换**: 基于 Web `TransformStream`，支持全部 6 组跨格式流式输出与工具调用增量转换。
+- **完整协议特性**: 支持 System Prompt、多模态图片（Base64 / URL）、Tool Calling（`tools` / `tool_calls` / `tool_result`）、`GET /v1/models` 透传、标准错误状态码保留。
+- **Web 控制台 + Playground**: 首页自带提供商检索/过滤、cURL 一键生成以及在线测试 Playground。
+- **无密钥存储 & CORS**: 仅透传请求方密钥，不存储任何凭证，默认支持跨域调用。
 
 ## 文档导航
 
-- 📚 [所有支持的提供商详情](PROVIDERS.md) - 查看完整的 11 个提供商列表和使用示例
-- ⚙️ [配置指南](CONFIG_GUIDE.md) - 学习如何添加新提供商
-- 💡 [使用示例](EXAMPLES.md) - 各种编程语言的示例代码
-- 🚀 [快速开始](QUICKSTART.md) - 5分钟上手指南
+- [所有支持的提供商详情](PROVIDERS.md) - 16 个提供商的端点、认证与默认模型一览
+- [配置指南](CONFIG_GUIDE.md) - 如何通过修改配置添加新提供商
+- [使用示例](EXAMPLES.md) - cURL、PowerShell、JavaScript、Python 实战示例
+- [快速开始](QUICKSTART.md) - 5 分钟本地开发与部署指南
 
 ## URL 模式
 
@@ -24,266 +24,117 @@
 /[格式]/[提供商]/[端点]
 ```
 
-- `[格式]`: 请求格式 (`openai`, `gemini`, `claude`)
-- `[提供商]`: 目标提供商 (`openai`, `gemini`, `claude`)
-- `[端点]`: API 端点路径
+- `[格式]`: 客户端请求/响应格式（`openai`、`gemini`、`claude`）
+- `[提供商]`: 目标提供商（如 `openai`、`gemini`、`claude`、`deepseek`、`qwen`、`openrouter` 等）
+- `[端点]`: API 端点路径（跨格式调用时会自动映射到目标提供商对应端点）
 
-## 使用示例
+### 内置网关端点
 
-### 1. OpenAI 格式 → OpenAI 提供商
+- `GET /` — Web 控制台与在线 Playground
+- `GET /health` — 健康检查与版本信息
+- `GET /api/providers` — 所有提供商、默认模型及端点 JSON 元数据
 
-```bash
-curl https://your-gateway.workers.dev/openai/openai/v1/chat/completions \
-  -H "Authorization: Bearer YOUR_OPENAI_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-3.5-turbo",
-    "messages": [
-      {"role": "user", "content": "你好"}
-    ]
-  }'
-```
+## 快速示例
 
-### 2. OpenAI 格式 → Gemini 提供商（格式转换）
-
-使用 OpenAI 格式调用 Gemini，网关会自动转换：
-
-```bash
-curl https://your-gateway.workers.dev/openai/gemini/v1/chat/completions \
-  -H "Authorization: Bearer YOUR_GEMINI_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gemini-pro",
-    "messages": [
-      {"role": "user", "content": "你好"}
-    ]
-  }'
-```
-
-### 3. Gemini 格式 → Gemini 提供商
-
-```bash
-curl https://your-gateway.workers.dev/gemini/gemini/v1beta/generateContent \
-  -H "x-api-key: YOUR_GEMINI_KEY" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "contents": [
-      {
-        "parts": [{"text": "你好"}]
-      }
-    ]
-  }'
-```
-
-### 4. Claude 格式 → Claude 提供商
-
-```bash
-curl https://your-gateway.workers.dev/claude/claude/v1/messages \
-  -H "x-api-key: YOUR_CLAUDE_KEY" \
-  -H "anthropic-version: 2023-06-01" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "claude-3-sonnet-20240229",
-    "messages": [
-      {"role": "user", "content": "你好"}
-    ],
-    "max_tokens": 1024
-  }'
-```
-
-### 5. OpenAI 格式 → Claude 提供商（格式转换）
+### OpenAI 格式 → Claude（含流式转换）
 
 ```bash
 curl https://your-gateway.workers.dev/openai/claude/v1/chat/completions \
   -H "Authorization: Bearer YOUR_CLAUDE_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "claude-3-sonnet-20240229",
+    "model": "claude-sonnet-4-20250514",
+    "stream": true,
     "messages": [
+      {"role": "system", "content": "你是一个简洁的助手"},
       {"role": "user", "content": "你好"}
     ]
   }'
 ```
 
-## 支持的格式转换
+### Claude 格式 → DeepSeek（跨格式调用 OpenAI 兼容提供商）
 
-网关支持以下格式之间的相互转换：
-
-| 请求格式 | 目标提供商 | 转换 |
-|---------|-----------|------|
-| OpenAI | OpenAI | 无需转换 |
-| OpenAI | Gemini | ✅ 自动转换 |
-| OpenAI | Claude | ✅ 自动转换 |
-| Gemini | Gemini | 无需转换 |
-| Gemini | OpenAI | ✅ 自动转换 |
-| Gemini | Claude | ✅ 自动转换 |
-| Claude | Claude | 无需转换 |
-| Claude | OpenAI | ✅ 自动转换 |
-| Claude | Gemini | ✅ 自动转换 |
-
-## API 密钥认证
-
-网关支持多种 API 密钥传递方式：
-
-### OpenAI 风格
 ```bash
--H "Authorization: Bearer YOUR_API_KEY"
+curl https://your-gateway.workers.dev/claude/deepseek/v1/messages \
+  -H "x-api-key: YOUR_DEEPSEEK_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "deepseek-chat",
+    "max_tokens": 1024,
+    "messages": [{"role": "user", "content": "你好"}]
+  }'
 ```
 
-### Gemini/Claude 风格
+### OpenAI 格式 → Gemini
+
 ```bash
--H "x-api-key: YOUR_API_KEY"
+curl https://your-gateway.workers.dev/openai/gemini/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_GEMINI_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-2.5-flash",
+    "messages": [{"role": "user", "content": "你好"}]
+  }'
 ```
 
-### Gemini 专用
+## API 密钥传递方式
+
+网关支持多种常见认证方式（自动适配目标提供商的认证要求）：
+
+- `Authorization: Bearer YOUR_API_KEY`
+- `x-api-key: YOUR_API_KEY`
+- `x-goog-api-key: YOUR_API_KEY`
+- `?key=YOUR_API_KEY`（兼容 Gemini SDK）
+
+## 本地开发与测试
+
 ```bash
--H "x-goog-api-key: YOUR_API_KEY"
-```
-
-## 本地开发
-
-### 安装依赖
-
-```bash
+# 安装依赖
 npm install
-```
 
-### 启动开发服务器
+# 运行单元测试与集成测试
+npm run test:run
 
-```bash
+# 启动本地开发服务 (http://127.0.0.1:8787)
 npm run dev
-```
 
-服务将在 `http://localhost:8787` 启动。
-
-### 测试
-
-```bash
-npm test
-```
-
-## 部署到 Cloudflare Workers
-
-### 首次部署
-
-1. 登录 Cloudflare（如果尚未登录）：
-```bash
-npx wrangler login
-```
-
-2. 部署：
-```bash
+# 部署到 Cloudflare Workers
 npm run deploy
 ```
-
-### 更新部署
-
-```bash
-npm run deploy
-```
-
-部署后，您的网关将可在以下地址访问：
-```
-https://ai-gateway.<your-subdomain>.workers.dev
-```
-
-## 添加新提供商
-
-要添加新的 AI 提供商，请编辑 `src/config.js`：
-
-```javascript
-export const PROVIDERS = {
-  // ... 现有提供商 ...
-  
-  newprovider: {
-    name: 'New Provider',
-    baseURL: 'https://api.newprovider.com',
-    authHeader: 'Authorization',
-    authPrefix: 'Bearer ',
-    nativeFormat: 'openai', // 或自定义格式
-    endpoints: {
-      chat: '/v1/chat/completions'
-    },
-    requiredHeaders: {
-      'Content-Type': 'application/json'
-    }
-  }
-};
-```
-
-如果提供商使用自定义格式，您还需要在 `src/formats/` 中创建格式转换器。
 
 ## 项目结构
 
 ```
 ai-gateway/
 ├── src/
-│   ├── index.js              # 主入口点
-│   ├── config.js             # 提供商配置
-│   ├── router.js             # URL 路由和请求验证
-│   ├── utils.js              # 工具函数
-│   ├── formats/              # 格式转换器
-│   │   ├── index.js          # 格式注册表
-│   │   ├── openai.js         # OpenAI 格式转换
-│   │   ├── gemini.js         # Gemini 格式转换
-│   │   └── claude.js         # Claude 格式转换
-│   └── providers/            # 提供商适配器
-│       ├── index.js          # 提供商注册表
-│       ├── openai.js         # OpenAI 适配器
-│       ├── gemini.js         # Gemini 适配器
-│       └── claude.js         # Claude 适配器
-├── test/                     # 测试文件
-├── wrangler.jsonc            # Cloudflare Workers 配置
+│   ├── index.js              # Worker 主入口（UI、/health、/api/providers、网关代理）
+│   ├── config.js             # 16 个提供商配置、格式与默认模型
+│   ├── router.js             # URL 路由解析与请求校验
+│   ├── ui.js                 # Web 控制台与在线 Playground
+│   ├── utils.js              # 公共工具与 ProviderError
+│   ├── formats/              # 协议格式转换器
+│   │   ├── index.js          # 格式注册表（按提供商 nativeFormat 分发）
+│   │   ├── helpers.js        # 公共转换与 finish_reason 映射
+│   │   ├── openai.js         # OpenAI ↔ Claude / Gemini
+│   │   ├── gemini.js         # Gemini ↔ OpenAI / Claude
+│   │   ├── claude.js         # Claude ↔ OpenAI / Gemini
+│   │   └── stream.js         # 6 组跨格式 SSE 实时流转换器
+│   └── providers/            # 上游提供商适配器
+│       ├── index.js          # 适配器分发器
+│       ├── base.js           # 公共上游错误解析与 URL 拼接
+│       ├── openai.js         # OpenAI 及全部 OpenAI 兼容提供商适配器
+│       ├── generic-openai.js # 兼容重导出
+│       ├── gemini.js         # Google Gemini 适配器
+│       └── claude.js         # Anthropic Claude 适配器
+├── test/
+│   ├── router.spec.js
+│   ├── formats.spec.js
+│   ├── stream.spec.js
+│   └── gateway.spec.js
+├── wrangler.jsonc
 └── package.json
-```
-
-## 安全和隐私
-
-- ✅ **无密钥存储**: 网关不存储任何 API 密钥
-- ✅ **密钥透传**: API 密钥直接从请求头传递到目标提供商
-- ✅ **IP 隐藏**: 通过 Cloudflare Workers 代理，提供商看到的是 Cloudflare 的 IP
-- ✅ **无日志**: 默认不记录请求内容（Cloudflare Workers 基础日志除外）
-
-## 限制
-
-- ⚠️ **流式响应**: 当前版本对流式响应的格式转换支持有限
-- ⚠️ **速率限制**: 受 Cloudflare Workers 免费套餐限制（每天 100,000 请求）
-- ⚠️ **超时**: 请求超时限制为 30 秒（Workers 限制）
-
-## 常见问题
-
-### 如何使用自己的域名？
-
-在 Cloudflare Dashboard 中：
-1. 转到 Workers & Pages
-2. 选择您的 worker
-3. 添加自定义域名
-
-### 支持流式响应吗？
-
-当前版本对流式响应的支持有限。流式请求会直接透传，但不会进行格式转换。
-
-### 如何处理错误？
-
-网关返回标准化的错误响应：
-```json
-{
-  "error": {
-    "message": "错误描述",
-    "code": "error_code",
-    "status": 400
-  }
-}
 ```
 
 ## 许可证
 
 MIT
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request！
-
----
-
-使用愉快！🚀

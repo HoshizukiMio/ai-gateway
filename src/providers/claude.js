@@ -4,62 +4,84 @@
  */
 
 import { getProvider } from '../config.js';
+import { parseUpstreamError, appendQueryParams } from './base.js';
 
 /**
- * Make a request to Claude API
- * @param {Object} requestBody - Request body (already in Claude format)
- * @param {string} apiKey - User's API key
- * @param {string} endpoint - API endpoint
- * @returns {Promise<Response>} API response
+ * Resolve upstream endpoint for Claude.
+ * Maps cross-format POST paths (e.g. /v1/chat/completions) to /v1/messages.
+ * @param {Object} config
+ * @param {string} endpoint
+ * @param {string} sourceFormat
+ * @param {string} method
+ * @returns {string}
  */
-export async function makeRequest(requestBody, apiKey, endpoint = '/v1/messages') {
-    const config = getProvider('claude');
+export function resolveEndpoint(config, endpoint = '/v1/messages', sourceFormat = 'claude', method = 'POST') {
+	const normalizedMethod = method.toUpperCase();
 
-    // Build request URL
-    const url = config.baseURL + endpoint;
+	if (normalizedMethod === 'GET') {
+		if (endpoint === '/v1beta/models' && config.endpoints.models) {
+			return config.endpoints.models;
+		}
+		return endpoint;
+	}
 
-    // Prepare headers - Claude requires specific headers
-    const headers = {
-        ...config.requiredHeaders,
-        [config.authHeader]: apiKey
-    };
+	if (sourceFormat !== 'claude') {
+		return config.endpoints.messages || '/v1/messages';
+	}
 
-    // Make request
-    const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody)
-    });
-
-    return response;
+	return endpoint;
 }
 
 /**
- * Process response from Claude
- * @param {Response} response - Fetch response
- * @returns {Promise<Object>} Parsed response body
+ * Make a request to Claude API.
+ * @param {Object|null} requestBody
+ * @param {string} apiKey
+ * @param {string} endpoint
+ * @param {Object} [options]
+ * @returns {Promise<Response>}
+ */
+export async function makeRequest(requestBody, apiKey, endpoint = '/v1/messages', options = {}) {
+	const config = getProvider('claude');
+	const method = (options.method || 'POST').toUpperCase();
+	const sourceFormat = options.sourceFormat || 'claude';
+	const resolvedEndpoint = resolveEndpoint(config, endpoint, sourceFormat, method);
+	const url = appendQueryParams(config.baseURL + resolvedEndpoint, options.query);
+
+	const headers = {
+		...config.requiredHeaders,
+		...(options.extraHeaders || {}),
+		[config.authHeader]: config.authPrefix + apiKey,
+	};
+
+	const fetchOptions = { method, headers };
+
+	if (method === 'GET' || method === 'HEAD') {
+		delete headers['Content-Type'];
+	} else {
+		fetchOptions.body = JSON.stringify(requestBody || {});
+	}
+
+	return await fetch(url, fetchOptions);
+}
+
+/**
+ * Process response from Claude.
+ * @param {Response} response
+ * @returns {Promise<Object>}
  */
 export async function processResponse(response) {
-    if (!response.ok) {
-        const errorBody = await response.text();
-        let errorMessage;
-        try {
-            const errorJson = JSON.parse(errorBody);
-            errorMessage = errorJson.error?.message || errorBody;
-        } catch {
-            errorMessage = errorBody;
-        }
-        throw new Error(`Claude API error: ${errorMessage}`);
-    }
+	if (!response.ok) {
+		return await parseUpstreamError('claude', response);
+	}
 
-    return await response.json();
+	return await response.json();
 }
 
 /**
- * Handle streaming response from Claude
- * @param {Response} response - Fetch response
- * @returns {ReadableStream} Stream
+ * Handle streaming response from Claude.
+ * @param {Response} response
+ * @returns {ReadableStream}
  */
 export function handleStream(response) {
-    return response.body;
+	return response.body;
 }

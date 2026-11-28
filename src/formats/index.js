@@ -1,56 +1,77 @@
 /**
  * Format Handler Registry
- * Central dispatcher for format conversions
+ * Central dispatcher for request, response, and SSE stream format conversions.
  */
 
+import { getProvider } from '../config.js';
 import * as openaiFormat from './openai.js';
 import * as geminiFormat from './gemini.js';
 import * as claudeFormat from './claude.js';
+import { createStreamTransformer } from './stream.js';
 
 const formatHandlers = {
-    openai: openaiFormat,
-    gemini: geminiFormat,
-    claude: claudeFormat
+	openai: openaiFormat,
+	gemini: geminiFormat,
+	claude: claudeFormat,
 };
 
 /**
- * Get format handler for a specific format
- * @param {string} format - Format name
- * @returns {Object} Format handler
+ * Resolve a provider name or format name into a canonical format key.
+ * E.g. 'deepseek' -> 'openai', 'qwen' -> 'openai', 'claude' -> 'claude'.
+ * @param {string} providerOrFormat
+ * @returns {string}
  */
-export function getFormatHandler(format) {
-    return formatHandlers[format.toLowerCase()];
+export function resolveFormat(providerOrFormat) {
+	if (!providerOrFormat) return '';
+	const provider = getProvider(providerOrFormat);
+	if (provider?.nativeFormat) {
+		return provider.nativeFormat;
+	}
+	return providerOrFormat.toLowerCase();
 }
 
 /**
- * Convert request from one format to target provider format
- * @param {Object} request - Request body
- * @param {string} sourceFormat - Source format name
- * @param {string} targetProvider - Target provider name
- * @returns {Object} Converted request
+ * Get format handler for a specific format or provider.
+ * @param {string} formatOrProvider
+ * @returns {Object|undefined}
+ */
+export function getFormatHandler(formatOrProvider) {
+	return formatHandlers[resolveFormat(formatOrProvider)];
+}
+
+/**
+ * Convert request from sourceFormat to targetProvider's native format.
+ * @param {Object} request
+ * @param {string} sourceFormat
+ * @param {string} targetProvider
+ * @returns {Object}
  */
 export function convertRequest(request, sourceFormat, targetProvider) {
-    const handler = getFormatHandler(sourceFormat);
-    if (!handler) {
-        throw new Error(`Unknown source format: ${sourceFormat}`);
-    }
+	const handler = getFormatHandler(sourceFormat);
+	if (!handler) {
+		throw new Error(`Unknown source format: ${sourceFormat}`);
+	}
 
-    return handler.convertRequest(request, targetProvider);
+	const targetFormat = resolveFormat(targetProvider);
+	return handler.convertRequest(request, targetFormat);
 }
 
 /**
- * Convert response from provider format to target format
- * @param {Object} response - Response body
- * @param {string} sourceProvider - Source provider name
- * @param {string} targetFormat - Target format name
- * @param {string} model - Model name
- * @returns {Object} Converted response
+ * Convert response from sourceProvider's native format to targetFormat.
+ * @param {Object} response
+ * @param {string} sourceProvider
+ * @param {string} targetFormat
+ * @param {string} model
+ * @returns {Object}
  */
 export function convertResponse(response, sourceProvider, targetFormat, model) {
-    const handler = getFormatHandler(targetFormat);
-    if (!handler) {
-        throw new Error(`Unknown target format: ${targetFormat}`);
-    }
+	const handler = getFormatHandler(targetFormat);
+	if (!handler) {
+		throw new Error(`Unknown target format: ${targetFormat}`);
+	}
 
-    return handler.convertResponse(response, sourceProvider, model);
+	const sourceNativeFormat = resolveFormat(sourceProvider);
+	return handler.convertResponse(response, sourceNativeFormat, model);
 }
+
+export { createStreamTransformer };
