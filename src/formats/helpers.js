@@ -19,23 +19,54 @@ export function parseDataUrl(url) {
 
 /**
  * Sanitize JSON schema objects for Gemini function declarations.
- * Removes $schema and recursively cleans nested properties/items.
+ * Removes unsupported schema keywords ($schema, $id, $defs, additionalProperties)
+ * while preserving user-defined property names inside `properties` maps.
  * @param {*} schema
+ * @param {boolean} [isPropertiesMap]
  * @returns {*}
  */
-export function sanitizeGeminiSchema(schema) {
+export function sanitizeGeminiSchema(schema, isPropertiesMap = false) {
 	if (schema === null || typeof schema !== 'object') {
 		return schema;
 	}
 	if (Array.isArray(schema)) {
-		return schema.map(sanitizeGeminiSchema);
+		return schema.map((item) => sanitizeGeminiSchema(item, false));
 	}
 	const cleaned = {};
 	for (const [key, value] of Object.entries(schema)) {
-		if (key === '$schema') continue;
-		cleaned[key] = sanitizeGeminiSchema(value);
+		if (!isPropertiesMap && (key === '$schema' || key === '$id' || key === '$defs' || key === 'additionalProperties')) {
+			continue;
+		}
+		if (!isPropertiesMap && key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+			cleaned[key] = sanitizeGeminiSchema(value, true);
+		} else {
+			cleaned[key] = sanitizeGeminiSchema(value, false);
+		}
 	}
 	return cleaned;
+}
+
+/**
+ * Merge consecutive Gemini contents that share the same role so user/model turns alternate.
+ * @param {Array<Object>} contents
+ * @returns {Array<Object>}
+ */
+export function mergeConsecutiveGeminiContents(contents) {
+	const merged = [];
+	for (const item of contents) {
+		if (!item) continue;
+		const parts = Array.isArray(item.parts) ? item.parts : [{ text: '' }];
+		const prev = merged[merged.length - 1];
+		if (prev && prev.role === item.role) {
+			prev.parts = prev.parts.concat(parts);
+		} else {
+			merged.push({
+				role: item.role,
+				parts: [...parts],
+			});
+		}
+	}
+	return merged;
 }
 
 /**

@@ -10,6 +10,7 @@ import {
 	sanitizeGeminiSchema,
 	normalizeContentToText,
 	mergeConsecutiveClaudeMessages,
+	mergeConsecutiveGeminiContents,
 	claudeStopToOpenAI,
 	geminiFinishToOpenAI,
 } from './helpers.js';
@@ -194,7 +195,7 @@ export function toGemini(openaiRequest) {
 		contents.push({ role, parts });
 	}
 
-	const geminiRequest = { contents };
+	const geminiRequest = { contents: mergeConsecutiveGeminiContents(contents) };
 
 	if (systemParts.length > 0) {
 		geminiRequest.systemInstruction = { parts: systemParts };
@@ -359,7 +360,9 @@ export function toClaude(openaiRequest) {
 	}
 
 	if (tool_choice !== undefined) {
-		if (tool_choice === 'auto') {
+		if (tool_choice === 'none') {
+			claudeRequest.tool_choice = { type: 'none' };
+		} else if (tool_choice === 'auto') {
 			claudeRequest.tool_choice = { type: 'auto' };
 		} else if (tool_choice === 'required') {
 			claudeRequest.tool_choice = { type: 'any' };

@@ -70,6 +70,17 @@ export function toOpenAI(geminiRequest) {
 
 	const pendingToolIds = new Map();
 
+	const pushToolId = (name, id) => {
+		if (!pendingToolIds.has(name)) pendingToolIds.set(name, []);
+		pendingToolIds.get(name).push(id);
+	};
+
+	const shiftToolId = (name) => {
+		const queue = pendingToolIds.get(name);
+		if (queue && queue.length > 0) return queue.shift();
+		return generateId('call');
+	};
+
 	for (const item of contents) {
 		if (!item) continue;
 		const role = item.role === 'model' ? 'assistant' : 'user';
@@ -77,7 +88,7 @@ export function toOpenAI(geminiRequest) {
 
 		if (functionResponses.length > 0) {
 			for (const fr of functionResponses) {
-				const callId = pendingToolIds.get(fr.name) || generateId('call');
+				const callId = shiftToolId(fr.name);
 				messages.push({
 					role: 'tool',
 					tool_call_id: callId,
@@ -104,7 +115,7 @@ export function toOpenAI(geminiRequest) {
 		if (functionCalls.length > 0) {
 			message.tool_calls = functionCalls.map((fc) => {
 				const id = generateId('call');
-				pendingToolIds.set(fc.name, id);
+				pushToolId(fc.name, id);
 				return {
 					id,
 					type: 'function',
@@ -185,6 +196,17 @@ export function toClaude(geminiRequest) {
 	const pendingToolIds = new Map();
 	const rawMessages = [];
 
+	const pushToolId = (name, id) => {
+		if (!pendingToolIds.has(name)) pendingToolIds.set(name, []);
+		pendingToolIds.get(name).push(id);
+	};
+
+	const shiftToolId = (name) => {
+		const queue = pendingToolIds.get(name);
+		if (queue && queue.length > 0) return queue.shift();
+		return generateId('toolu');
+	};
+
 	for (const item of contents) {
 		if (!item || item.role === 'system') continue;
 		const role = item.role === 'model' ? 'assistant' : 'user';
@@ -210,7 +232,7 @@ export function toClaude(geminiRequest) {
 				});
 			} else if (part.functionCall) {
 				const id = generateId('toolu');
-				pendingToolIds.set(part.functionCall.name, id);
+				pushToolId(part.functionCall.name, id);
 				blocks.push({
 					type: 'tool_use',
 					id,
@@ -218,7 +240,7 @@ export function toClaude(geminiRequest) {
 					input: part.functionCall.args || {},
 				});
 			} else if (part.functionResponse) {
-				const id = pendingToolIds.get(part.functionResponse.name) || generateId('toolu');
+				const id = shiftToolId(part.functionResponse.name);
 				blocks.push({
 					type: 'tool_result',
 					tool_use_id: id,

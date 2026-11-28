@@ -16,7 +16,9 @@ describe('AI Gateway Worker Integration', () => {
 		const html = await uiResp.text();
 		expect(html).toContain('OpenRouter');
 		expect(html).toContain('SiliconFlow');
-		expect(html).toContain('Live Playground');
+		expect(html).toContain('在线调试');
+		expect(html).toContain('fallbackCopyText');
+		expect(html).toContain('/\\r?\\n\\r?\\n/');
 
 		const healthResp = await worker.fetch(new Request('https://gw.test/health'));
 		expect(healthResp.status).toBe(200);
@@ -174,5 +176,90 @@ describe('AI Gateway Worker Integration', () => {
 		expect(resp.status).toBe(429);
 		const err = await resp.json();
 		expect(err.error.message).toContain('Rate limit exceeded');
+	});
+
+	it('propagates stream=true when converting Gemini :streamGenerateContent to OpenAI-compatible providers', async () => {
+		const encoder = new TextEncoder();
+		globalThis.fetch = vi.fn(async (url, init) => {
+			expect(url).toBe('https://api.deepseek.com/v1/chat/completions');
+			const body = JSON.parse(init.body);
+			expect(body.stream).toBe(true);
+			expect(body.model).toBe('deepseek-chat');
+
+			const sse = new ReadableStream({
+				start(c) {
+					c.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{"content":"你好"}}]}\n\n'));
+					c.enqueue(encoder.encode('data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'));
+					c.enqueue(encoder.encode('data: [DONE]\n\n'));
+					c.close();
+				},
+			});
+			return new Response(sse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		});
+
+		const resp = await worker.fetch(
+			new Request('https://gw.test/gemini/deepseek/v1beta/models/deepseek-chat:streamGenerateContent', {
+				method: 'POST',
+				headers: { Authorization: 'Bearer ds-key', 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+				}),
+			})
+		);
+
+		expect(resp.status).toBe(200);
+		const text = await resp.text();
+		expect(text).toContain('"text":"你好"');
+		expect(text).toContain('"finishReason":"STOP"');
+	});
+
+	it('handles /favicon.ico, enforces GET/HEAD on built-in routes, strips models/ prefix for Gemini, and forwards OpenRouter headers', async () => {
+		const fav = await worker.fetch(new Request('https://gw.test/favicon.ico'));
+		expect(fav.status).toBe(204);
+
+		const badHealth = await worker.fetch(new Request('https://gw.test/health', { method: 'POST' }));
+		expect(badHealth.status).toBe(405);
+
+		const headHealth = await worker.fetch(new Request('https://gw.test/health', { method: 'HEAD' }));
+		expect(headHealth.status).toBe(200);
+		expect(await headHealth.text()).toBe('');
+
+		globalThis.fetch = vi.fn(async (url, init) => {
+			if (url.includes('generativelanguage.googleapis.com')) {
+				expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent');
+				return new Response(
+					JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }),
+					{ status: 200 }
+				);
+			}
+			expect(init.headers['http-referer']).toBe('https://app.example');
+			expect(init.headers['x-title']).toBe('DemoApp');
+			return new Response(new Uint8Array([1, 2, 3]), {
+				status: 200,
+				headers: { 'Content-Type': 'application/octet-stream' },
+			});
+		});
+
+		const gemResp = await worker.fetch(
+			new Request('https://gw.test/openai/gemini/v1/chat/completions', {
+				method: 'POST',
+				headers: { Authorization: 'Bearer g-key' },
+				body: JSON.stringify({ model: 'models/gemini-2.5-flash', messages: [{ role: 'user', content: 'hi' }] }),
+			})
+		);
+		expect(gemResp.status).toBe(200);
+
+		const binResp = await worker.fetch(
+			new Request('https://gw.test/openai/openrouter/v1/files/f1/content', {
+				method: 'GET',
+				headers: {
+					Authorization: 'Bearer or-key',
+					'HTTP-Referer': 'https://app.example',
+					'X-Title': 'DemoApp',
+				},
+			})
+		);
+		expect(binResp.status).toBe(200);
+		expect(new Uint8Array(await binResp.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
 	});
 });

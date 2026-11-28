@@ -1,10 +1,323 @@
 /**
  * UI Generator for AI Gateway
- * Generates a responsive HTML dashboard with search/filter, cURL generator, and live Playground.
+ * 生成全中文响应式控制台页面，包含搜索过滤、cURL 命令生成、剪贴板复制与在线调试 Playground。
  */
 
 import { getEndpointMethod } from './config.js';
 import { escapeHtml } from './utils.js';
+
+const CLIENT_SCRIPT = String.raw`
+    const PROVIDER_META = __PROVIDER_META__;
+    let activeFilter = 'all';
+
+    function fallbackCopyText(text) {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.focus();
+      textarea.select();
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(textarea);
+      return ok;
+    }
+
+    function copyToClipboard(text, successMsg) {
+      const msg = successMsg || '已复制到剪贴板！';
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(
+          () => showToast(msg),
+          () => {
+            if (fallbackCopyText(text)) showToast(msg);
+            else showToast('复制失败，请手动复制', true);
+          }
+        );
+        return;
+      }
+      if (fallbackCopyText(text)) {
+        showToast(msg);
+      } else {
+        showToast('复制失败，请手动复制', true);
+      }
+    }
+
+    function showToast(message, isError) {
+      const toast = document.getElementById('toast');
+      toast.textContent = message;
+      toast.classList.toggle('error', Boolean(isError));
+      toast.classList.add('show');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => toast.classList.remove('show'), 2200);
+    }
+
+    function setFilter(filter, btn) {
+      activeFilter = filter;
+      document.querySelectorAll('.filter-btn').forEach((el) => el.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      filterCards();
+    }
+
+    function filterCards() {
+      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
+      document.querySelectorAll('.provider-card').forEach((card) => {
+        const key = card.dataset.key || '';
+        const name = card.dataset.name || '';
+        const region = card.dataset.region || '';
+        const format = card.dataset.format || '';
+        const model = card.dataset.model || '';
+        const matchesFilter = activeFilter === 'all' || region === activeFilter || format === activeFilter;
+        const matchesQuery =
+          !q || key.includes(q) || name.includes(q) || model.includes(q) || card.textContent.toLowerCase().includes(q);
+        card.style.display = matchesFilter && matchesQuery ? '' : 'none';
+      });
+    }
+
+    function toggleCurl(providerKey, endpointName, path, authHeader, authPrefix, format, method, defaultModel) {
+      const section = document.getElementById('curl-' + providerKey + '-' + endpointName);
+      const codeBlock = document.getElementById('curl-code-' + providerKey + '-' + endpointName);
+      if (!section || !codeBlock) return;
+
+      if (section.style.display === 'none') {
+        const resolvedPath = path.replace('{model}', defaultModel || 'gemini-2.5-flash');
+        const url = window.location.origin + resolvedPath;
+        const prefix = authPrefix || '';
+
+        if (method === 'GET') {
+          codeBlock.textContent =
+            'curl -X GET "' + url + '" \\\n' +
+            '  -H "' + authHeader + ': ' + prefix + 'YOUR_API_KEY"';
+        } else {
+          let body = '';
+          if (format === 'openai') {
+            body = JSON.stringify({ model: defaultModel, messages: [{ role: 'user', content: '你好！' }] }, null, 2);
+          } else if (format === 'gemini') {
+            body = JSON.stringify({ contents: [{ parts: [{ text: '你好！' }] }] }, null, 2);
+          } else if (format === 'claude') {
+            body = JSON.stringify(
+              { model: defaultModel, max_tokens: 1024, messages: [{ role: 'user', content: '你好！' }] },
+              null,
+              2
+            );
+          }
+          const extraHeader = format === 'claude' ? ' \\\n  -H "anthropic-version: 2023-06-01"' : '';
+          codeBlock.textContent =
+            'curl -X POST "' + url + '" \\\n' +
+            '  -H "Content-Type: application/json" \\\n' +
+            '  -H "' + authHeader + ': ' + prefix + 'YOUR_API_KEY"' + extraHeader + ' \\\n' +
+            "  -d '" + body + "'";
+        }
+        section.style.display = 'block';
+      } else {
+        section.style.display = 'none';
+      }
+    }
+
+    function copyCurl(providerKey, endpointName) {
+      const codeBlock = document.getElementById('curl-code-' + providerKey + '-' + endpointName);
+      if (!codeBlock) return;
+      copyToClipboard(codeBlock.textContent, '已复制 cURL 命令！');
+    }
+
+    function togglePlayground(forceOpen) {
+      const panel = document.getElementById('playgroundPanel');
+      if (typeof forceOpen === 'boolean') {
+        panel.classList.toggle('open', forceOpen);
+      } else {
+        panel.classList.toggle('open');
+      }
+      if (panel.classList.contains('open') && !document.getElementById('pgModel').value) {
+        onPlaygroundProviderChange();
+      }
+    }
+
+    function onPlaygroundProviderChange() {
+      const providerKey = document.getElementById('pgProvider').value;
+      const meta = PROVIDER_META[providerKey];
+      if (meta) {
+        document.getElementById('pgModel').value = meta.defaultModel;
+      }
+    }
+
+    function openPlaygroundFor(providerKey) {
+      document.getElementById('pgProvider').value = providerKey;
+      onPlaygroundProviderChange();
+      togglePlayground(true);
+      document.getElementById('playgroundPanel').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function extractSseText(evt) {
+      if (evt?.choices?.[0]?.delta) {
+        const d = evt.choices[0].delta;
+        return d.content ?? d.reasoning_content ?? '';
+      }
+      if (evt?.delta?.text) {
+        return evt.delta.text;
+      }
+      const parts = evt?.candidates?.[0]?.content?.parts;
+      if (Array.isArray(parts)) {
+        return parts
+          .filter((p) => p && !p.thought && typeof p.text === 'string')
+          .map((p) => p.text)
+          .join('');
+      }
+      return '';
+    }
+
+    async function sendPlaygroundRequest() {
+      const format = document.getElementById('pgFormat').value;
+      const provider = document.getElementById('pgProvider').value;
+      const model = document.getElementById('pgModel').value.trim();
+      const apiKey = document.getElementById('pgApiKey').value.trim();
+      const systemPrompt = document.getElementById('pgSystem').value.trim();
+      const userMessage = document.getElementById('pgMessage').value;
+      const stream = document.getElementById('pgStream').checked;
+
+      const output = document.getElementById('pgOutput');
+      const metaEl = document.getElementById('pgMeta');
+      const resultEl = document.getElementById('pgResult');
+      const sendBtn = document.getElementById('pgSendBtn');
+
+      if (!apiKey) {
+        showToast('请先输入 API 密钥', true);
+        document.getElementById('pgApiKey').focus();
+        return;
+      }
+
+      let endpoint = '/v1/chat/completions';
+      let payload;
+
+      if (format === 'openai') {
+        const messages = [];
+        if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
+        messages.push({ role: 'user', content: userMessage });
+        payload = { model, messages, stream };
+      } else if (format === 'claude') {
+        endpoint = '/v1/messages';
+        payload = { model, max_tokens: 1024, messages: [{ role: 'user', content: userMessage }], stream };
+        if (systemPrompt) payload.system = systemPrompt;
+      } else {
+        const action = stream ? 'streamGenerateContent' : 'generateContent';
+        endpoint = '/v1beta/models/' + encodeURIComponent(model || 'gemini-2.5-flash') + ':' + action;
+        payload = { contents: [{ role: 'user', parts: [{ text: userMessage }] }] };
+        if (systemPrompt) payload.systemInstruction = { parts: [{ text: systemPrompt }] };
+      }
+
+      const targetUrl = '/' + format + '/' + provider + endpoint;
+      output.style.display = 'block';
+      metaEl.textContent = '请求中：' + targetUrl + ' ...';
+      resultEl.textContent = '';
+      sendBtn.disabled = true;
+
+      const start = performance.now();
+      try {
+        const res = await fetch(targetUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer ' + apiKey,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        const elapsed = Math.round(performance.now() - start);
+        metaEl.textContent = 'HTTP ' + res.status + ' • 耗时 ' + elapsed + ' ms • ' + targetUrl;
+
+        const contentType = res.headers.get('Content-Type') || '';
+        if (!res.ok || !stream || !res.body || contentType.includes('application/json')) {
+          const text = await res.text();
+          try {
+            resultEl.textContent = JSON.stringify(JSON.parse(text), null, 2);
+          } catch {
+            resultEl.textContent = text;
+          }
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let sseBuffer = '';
+        let collected = '';
+
+        const consumeFrame = (frame) => {
+          for (const line of frame.split(/\r?\n/)) {
+            if (!line.startsWith('data:')) continue;
+            const raw = line.slice(5).trim();
+            if (!raw || raw === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(raw);
+              const token = extractSseText(evt);
+              if (token) {
+                collected += token;
+                resultEl.textContent = collected;
+              }
+            } catch {
+              // 忽略非 JSON 事件分片
+            }
+          }
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          sseBuffer += decoder.decode(value, { stream: true });
+          const chunks = sseBuffer.split(/\r?\n\r?\n/);
+          sseBuffer = chunks.pop() || '';
+          for (const frame of chunks) {
+            consumeFrame(frame);
+          }
+        }
+        sseBuffer += decoder.decode();
+        if (sseBuffer.trim()) {
+          consumeFrame(sseBuffer);
+        }
+
+        if (!collected) {
+          resultEl.textContent = sseBuffer || '（流式响应已结束，但未返回文本内容）';
+        }
+      } catch (err) {
+        metaEl.textContent = '请求失败';
+        resultEl.textContent = err.message || String(err);
+      } finally {
+        sendBtn.disabled = false;
+      }
+    }
+
+    document.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      if (action === 'copy-path') {
+        copyToClipboard(btn.dataset.path || '', '已复制接口路径！');
+      } else if (action === 'toggle-curl') {
+        toggleCurl(
+          btn.dataset.provider,
+          btn.dataset.endpoint,
+          btn.dataset.path,
+          btn.dataset.authHeader,
+          btn.dataset.authPrefix,
+          btn.dataset.format,
+          btn.dataset.method,
+          btn.dataset.defaultModel
+        );
+      } else if (action === 'copy-curl') {
+        copyCurl(btn.dataset.provider, btn.dataset.endpoint);
+      } else if (action === 'open-playground') {
+        openPlaygroundFor(btn.dataset.provider);
+      }
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+      onPlaygroundProviderChange();
+    });
+`;
 
 function generateEndpointItem(key, name, path, provider, method, isRecommended = false) {
 	const safeKey = escapeHtml(key);
@@ -12,7 +325,7 @@ function generateEndpointItem(key, name, path, provider, method, isRecommended =
 	const safePath = escapeHtml(path);
 	const endpointId = `${safeKey}-${safeName}`;
 	const recommendedClass = isRecommended ? 'recommended' : '';
-	const recommendedTag = isRecommended ? '<span class="endpoint-tag">Recommended</span>' : '';
+	const recommendedTag = isRecommended ? '<span class="endpoint-tag">推荐</span>' : '';
 	const methodClass = method === 'GET' ? 'method-get' : 'method-post';
 	const format = isRecommended ? 'openai' : provider.nativeFormat;
 
@@ -23,17 +336,17 @@ function generateEndpointItem(key, name, path, provider, method, isRecommended =
             <code class="endpoint-path">${safePath}</code>
             ${recommendedTag}
             <div class="endpoint-actions">
-                <button class="action-btn" onclick="copyToClipboard('${safePath}')" title="Copy path">
+                <button class="action-btn" data-action="copy-path" data-path="${safePath}" title="复制路径">
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
                 </button>
-                <button class="action-btn" onclick="toggleCurl('${safeKey}', '${safeName}', '${safePath}', '${escapeHtml(provider.authHeader)}', '${escapeHtml(provider.authPrefix)}', '${escapeHtml(format)}', '${method}', '${escapeHtml(provider.defaultModel)}')" title="Generate cURL">
+                <button class="action-btn" data-action="toggle-curl" data-provider="${safeKey}" data-endpoint="${safeName}" data-path="${safePath}" data-auth-header="${escapeHtml(provider.authHeader)}" data-auth-prefix="${escapeHtml(provider.authPrefix)}" data-format="${escapeHtml(format)}" data-method="${method}" data-default-model="${escapeHtml(provider.defaultModel)}" title="生成 cURL 命令">
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
                 </button>
             </div>
         </div>
         <div id="curl-${endpointId}" class="curl-section" style="display: none;">
             <pre><code class="language-bash" id="curl-code-${endpointId}"></code></pre>
-            <button class="copy-curl-btn" onclick="copyCurl('${safeKey}', '${safeName}')">Copy Command</button>
+            <button class="copy-curl-btn" data-action="copy-curl" data-provider="${safeKey}" data-endpoint="${safeName}">复制命令</button>
         </div>
       </div>`;
 }
@@ -44,7 +357,7 @@ function generateProviderCard(key, provider) {
 	const safeBaseUrl = escapeHtml(provider.baseURL);
 	const safeFormat = escapeHtml(provider.nativeFormat);
 	const safeModel = escapeHtml(provider.defaultModel);
-	const regionLabel = provider.region === 'china' ? 'China' : 'Global';
+	const regionLabel = provider.region === 'china' ? '国内' : '国际';
 	const isNativeOpenAI = provider.nativeFormat === 'openai';
 
 	const openaiPath = `/openai/${key}/v1/chat/completions`;
@@ -69,31 +382,31 @@ function generateProviderCard(key, provider) {
               <span class="region-badge">${regionLabel}</span>
             </div>
           </div>
-          <button class="test-btn" onclick="openPlaygroundFor('${safeKey}')">Playground</button>
+          <button class="test-btn" data-action="open-playground" data-provider="${safeKey}">在线测试</button>
         </div>
         <div class="provider-info">
           <div class="info-row">
-            <span class="label">Base URL:</span>
+            <span class="label">接口地址：</span>
             <code class="value">${safeBaseUrl}</code>
           </div>
           <div class="info-row">
-            <span class="label">Native Format:</span>
+            <span class="label">原生格式：</span>
             <code class="value">${safeFormat}</code>
           </div>
           <div class="info-row">
-            <span class="label">Default Model:</span>
+            <span class="label">默认模型：</span>
             <code class="value">${safeModel}</code>
           </div>
         </div>
         <div class="endpoints-section">
-          <h3>OpenAI Compatible (Recommended)</h3>
+          <h3>OpenAI 兼容接口（推荐）</h3>
           <div class="endpoints-list">
             ${openaiEndpointHtml}
           </div>
           ${
 				nativeEndpointsHtml.trim()
 					? `
-          <h3>Native / Other Endpoints</h3>
+          <h3>原生 / 其他接口</h3>
           <div class="endpoints-list">
             ${nativeEndpointsHtml}
           </div>
@@ -126,12 +439,14 @@ function generatePage(providerListHtml, providers) {
 		)
 	).replace(/</g, '\\u003c');
 
+	const scriptContent = CLIENT_SCRIPT.replace('__PROVIDER_META__', () => clientProviderMeta);
+
 	return `<!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AI Gateway Service v2.0</title>
+  <title>AI 网关控制台 v2.0</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
@@ -155,7 +470,7 @@ function generatePage(providerListHtml, providers) {
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
     body {
-      font-family: 'Inter', sans-serif;
+      font-family: 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
       background-color: var(--bg-color);
       background-image:
         radial-gradient(at 0% 0%, rgba(56, 189, 248, 0.15) 0px, transparent 50%),
@@ -200,7 +515,7 @@ function generatePage(providerListHtml, providers) {
       letter-spacing: -0.02em;
     }
 
-    .subtitle { color: var(--text-secondary); font-size: 1.15rem; font-weight: 300; margin-bottom: 1.25rem; }
+    .subtitle { color: var(--text-secondary); font-size: 1.12rem; font-weight: 400; margin-bottom: 1.25rem; }
 
     .header-meta {
       display: flex;
@@ -252,6 +567,8 @@ function generatePage(providerListHtml, providers) {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
       margin-bottom: 1rem;
     }
 
@@ -294,7 +611,7 @@ function generatePage(providerListHtml, providers) {
       flex-wrap: wrap;
     }
 
-    .pg-checkbox { display: flex; align-items: center; gap: 0.5rem; font-size: 0.88rem; color: var(--text-secondary); }
+    .pg-checkbox { display: flex; align-items: center; gap: 0.5rem; font-size: 0.88rem; color: var(--text-secondary); cursor: pointer; }
 
     .pg-send-btn {
       background: var(--success);
@@ -456,8 +773,7 @@ function generatePage(providerListHtml, providers) {
       color: var(--text-secondary);
       margin-bottom: 0.75rem;
       margin-top: 1.1rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
+      letter-spacing: 0.04em;
       font-weight: 600;
     }
 
@@ -482,13 +798,12 @@ function generatePage(providerListHtml, providers) {
     .endpoint-path { flex-grow: 1; background: none; padding: 0; color: var(--text-primary); border: none; white-space: nowrap; overflow-x: auto; }
 
     .endpoint-tag {
-      font-size: 0.62rem;
+      font-size: 0.65rem;
       background: rgba(16, 185, 129, 0.2);
       color: var(--success);
       padding: 0.15rem 0.45rem;
       border-radius: 4px;
       font-weight: 600;
-      text-transform: uppercase;
     }
 
     .endpoint-actions { display: flex; gap: 0.35rem; }
@@ -540,6 +855,7 @@ function generatePage(providerListHtml, providers) {
       z-index: 100;
       font-weight: 600;
     }
+    .toast.error { background-color: var(--danger); color: #450a0a; }
     .toast.show { opacity: 1; transform: translateY(0); }
 
     @media (max-width: 640px) {
@@ -553,24 +869,24 @@ function generatePage(providerListHtml, providers) {
   <div class="container">
     <header>
       <h1>AI Gateway</h1>
-      <p class="subtitle">Unified Multi-Provider &amp; Multi-Format AI Proxy with Cross-Format SSE Streaming</p>
+      <p class="subtitle">统一的多提供商、多协议 AI 代理网关，支持全双向跨格式流式 SSE 转换</p>
       <div class="header-meta">
-        <span class="stat-pill">${providerCount} Providers</span>
-        <span class="stat-pill">3 Protocols (OpenAI / Claude / Gemini)</span>
-        <a class="stat-pill" href="/health" target="_blank">/health</a>
-        <a class="stat-pill" href="/api/providers" target="_blank">/api/providers</a>
-        <button class="playground-toggle-btn" onclick="togglePlayground()">Live Playground</button>
+        <span class="stat-pill">${providerCount} 个提供商</span>
+        <span class="stat-pill">3 种协议 (OpenAI / Claude / Gemini)</span>
+        <a class="stat-pill" href="/health" target="_blank">健康检查 /health</a>
+        <a class="stat-pill" href="/api/providers" target="_blank">接口元数据 /api/providers</a>
+        <button class="playground-toggle-btn" onclick="togglePlayground()">在线调试 (Playground)</button>
       </div>
     </header>
 
     <section id="playgroundPanel" class="playground-panel">
       <div class="playground-header">
-        <h2>Interactive Playground</h2>
-        <span class="playground-notice">API keys stay in browser memory only and are sent directly to your selected provider via this gateway.</span>
+        <h2>在线调试 Playground</h2>
+        <span class="playground-notice">API 密钥仅保留在浏览器内存中，仅通过当前网关转发至你选择的上游提供商。</span>
       </div>
       <div class="pg-grid">
         <div class="pg-field">
-          <label for="pgFormat">Request Format</label>
+          <label for="pgFormat">请求格式</label>
           <select id="pgFormat">
             <option value="openai">OpenAI (/openai/...)</option>
             <option value="claude">Claude (/claude/...)</option>
@@ -578,36 +894,36 @@ function generatePage(providerListHtml, providers) {
           </select>
         </div>
         <div class="pg-field">
-          <label for="pgProvider">Target Provider</label>
+          <label for="pgProvider">目标提供商</label>
           <select id="pgProvider" onchange="onPlaygroundProviderChange()">
             ${providerOptionsHtml}
           </select>
         </div>
         <div class="pg-field">
-          <label for="pgModel">Model</label>
-          <input id="pgModel" type="text" placeholder="Model ID">
+          <label for="pgModel">模型名称</label>
+          <input id="pgModel" type="text" placeholder="请输入模型 ID">
         </div>
         <div class="pg-field">
-          <label for="pgApiKey">API Key</label>
+          <label for="pgApiKey">API 密钥</label>
           <input id="pgApiKey" type="password" placeholder="sk-... / AIza... / key">
         </div>
       </div>
       <div class="pg-grid">
         <div class="pg-field">
-          <label for="pgSystem">System Prompt (Optional)</label>
-          <textarea id="pgSystem" placeholder="You are a helpful assistant."></textarea>
+          <label for="pgSystem">系统提示词（可选）</label>
+          <textarea id="pgSystem" placeholder="你是一个简洁高效的 AI 助手。"></textarea>
         </div>
         <div class="pg-field">
-          <label for="pgMessage">User Message</label>
-          <textarea id="pgMessage">Hello! Introduce yourself in one sentence.</textarea>
+          <label for="pgMessage">用户输入</label>
+          <textarea id="pgMessage">你好！请用一句话介绍一下你自己。</textarea>
         </div>
       </div>
       <div class="pg-actions">
         <label class="pg-checkbox">
           <input id="pgStream" type="checkbox" checked>
-          Enable SSE Streaming
+          启用流式输出 (SSE)
         </label>
-        <button id="pgSendBtn" class="pg-send-btn" onclick="sendPlaygroundRequest()">Send Request</button>
+        <button id="pgSendBtn" class="pg-send-btn" onclick="sendPlaygroundRequest()">发送请求</button>
       </div>
       <div id="pgOutput" class="pg-output">
         <div id="pgMeta" class="pg-output-meta"></div>
@@ -616,14 +932,14 @@ function generatePage(providerListHtml, providers) {
     </section>
 
     <div class="toolbar">
-      <input id="searchInput" class="search-input" type="search" placeholder="Search provider, key, model, or URL..." oninput="filterCards()">
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索提供商名称、标识、模型或地址..." oninput="filterCards()">
       <div class="filter-pills">
-        <button class="filter-btn active" onclick="setFilter('all', this)">All (${providerCount})</button>
-        <button class="filter-btn" onclick="setFilter('international', this)">Global</button>
-        <button class="filter-btn" onclick="setFilter('china', this)">China</button>
-        <button class="filter-btn" onclick="setFilter('openai', this)">OpenAI Format</button>
-        <button class="filter-btn" onclick="setFilter('claude', this)">Claude Format</button>
-        <button class="filter-btn" onclick="setFilter('gemini', this)">Gemini Format</button>
+        <button class="filter-btn active" onclick="setFilter('all', this)">全部 (${providerCount})</button>
+        <button class="filter-btn" onclick="setFilter('international', this)">国际</button>
+        <button class="filter-btn" onclick="setFilter('china', this)">国内</button>
+        <button class="filter-btn" onclick="setFilter('openai', this)">OpenAI 格式</button>
+        <button class="filter-btn" onclick="setFilter('claude', this)">Claude 格式</button>
+        <button class="filter-btn" onclick="setFilter('gemini', this)">Gemini 格式</button>
       </div>
     </div>
 
@@ -632,228 +948,13 @@ function generatePage(providerListHtml, providers) {
     </div>
 
     <footer>
-      <p>Powered by Cloudflare Workers &bull; AI Gateway v2.0</p>
+      <p>基于 Cloudflare Workers 构建 &bull; AI Gateway v2.0</p>
     </footer>
   </div>
 
-  <div id="toast" class="toast">Copied to clipboard!</div>
+  <div id="toast" class="toast">已复制到剪贴板！</div>
 
-  <script>
-    const PROVIDER_META = ${clientProviderMeta};
-    let activeFilter = 'all';
-
-    function copyToClipboard(text) {
-      navigator.clipboard.writeText(text).then(() => showToast('Copied to clipboard!'));
-    }
-
-    function showToast(message) {
-      const toast = document.getElementById('toast');
-      toast.textContent = message;
-      toast.classList.add('show');
-      setTimeout(() => toast.classList.remove('show'), 2000);
-    }
-
-    function setFilter(filter, btn) {
-      activeFilter = filter;
-      document.querySelectorAll('.filter-btn').forEach(el => el.classList.remove('active'));
-      if (btn) btn.classList.add('active');
-      filterCards();
-    }
-
-    function filterCards() {
-      const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-      document.querySelectorAll('.provider-card').forEach(card => {
-        const key = card.dataset.key || '';
-        const name = card.dataset.name || '';
-        const region = card.dataset.region || '';
-        const format = card.dataset.format || '';
-        const model = card.dataset.model || '';
-        const matchesFilter =
-          activeFilter === 'all' ||
-          region === activeFilter ||
-          format === activeFilter;
-        const matchesQuery = !q || key.includes(q) || name.includes(q) || model.includes(q) || card.textContent.toLowerCase().includes(q);
-        card.style.display = matchesFilter && matchesQuery ? '' : 'none';
-      });
-    }
-
-    function toggleCurl(providerKey, endpointName, path, authHeader, authPrefix, format, method, defaultModel) {
-      const section = document.getElementById('curl-' + providerKey + '-' + endpointName);
-      const codeBlock = document.getElementById('curl-code-' + providerKey + '-' + endpointName);
-
-      if (section.style.display === 'none') {
-        const resolvedPath = path.replace('{model}', defaultModel || 'gemini-2.5-flash');
-        const url = window.location.origin + resolvedPath;
-        const prefix = authPrefix || '';
-
-        if (method === 'GET') {
-          codeBlock.textContent = 'curl -X GET "' + url + '" \\\n  -H "' + authHeader + ': ' + prefix + 'YOUR_API_KEY"';
-        } else {
-          let body = '';
-          if (format === 'openai') {
-            body = JSON.stringify({ model: defaultModel, messages: [{ role: 'user', content: 'Hello!' }] }, null, 2);
-          } else if (format === 'gemini') {
-            body = JSON.stringify({ contents: [{ parts: [{ text: 'Hello!' }] }] }, null, 2);
-          } else if (format === 'claude') {
-            body = JSON.stringify({ model: defaultModel, max_tokens: 1024, messages: [{ role: 'user', content: 'Hello!' }] }, null, 2);
-          }
-          const extraHeader = format === 'claude' ? ' \\\n  -H "anthropic-version: 2023-06-01"' : '';
-          codeBlock.textContent =
-            'curl -X POST "' + url + '" \\\n' +
-            '  -H "Content-Type: application/json" \\\n' +
-            '  -H "' + authHeader + ': ' + prefix + 'YOUR_API_KEY"' + extraHeader + ' \\\n' +
-            "  -d '" + body + "'";
-        }
-        section.style.display = 'block';
-      } else {
-        section.style.display = 'none';
-      }
-    }
-
-    function copyCurl(providerKey, endpointName) {
-      const text = document.getElementById('curl-code-' + providerKey + '-' + endpointName).textContent;
-      navigator.clipboard.writeText(text).then(() => showToast('cURL command copied!'));
-    }
-
-    function togglePlayground(forceOpen) {
-      const panel = document.getElementById('playgroundPanel');
-      if (typeof forceOpen === 'boolean') {
-        panel.classList.toggle('open', forceOpen);
-      } else {
-        panel.classList.toggle('open');
-      }
-      if (panel.classList.contains('open') && !document.getElementById('pgModel').value) {
-        onPlaygroundProviderChange();
-      }
-    }
-
-    function onPlaygroundProviderChange() {
-      const providerKey = document.getElementById('pgProvider').value;
-      const meta = PROVIDER_META[providerKey];
-      if (meta) {
-        document.getElementById('pgModel').value = meta.defaultModel;
-      }
-    }
-
-    function openPlaygroundFor(providerKey) {
-      document.getElementById('pgProvider').value = providerKey;
-      onPlaygroundProviderChange();
-      togglePlayground(true);
-      document.getElementById('playgroundPanel').scrollIntoView({ behavior: 'smooth' });
-    }
-
-    async function sendPlaygroundRequest() {
-      const format = document.getElementById('pgFormat').value;
-      const provider = document.getElementById('pgProvider').value;
-      const model = document.getElementById('pgModel').value.trim();
-      const apiKey = document.getElementById('pgApiKey').value.trim();
-      const systemPrompt = document.getElementById('pgSystem').value.trim();
-      const userMessage = document.getElementById('pgMessage').value;
-      const stream = document.getElementById('pgStream').checked;
-
-      const output = document.getElementById('pgOutput');
-      const metaEl = document.getElementById('pgMeta');
-      const resultEl = document.getElementById('pgResult');
-      const sendBtn = document.getElementById('pgSendBtn');
-
-      if (!apiKey) {
-        showToast('Please enter an API key');
-        return;
-      }
-
-      let endpoint = '/v1/chat/completions';
-      let payload;
-
-      if (format === 'openai') {
-        const messages = [];
-        if (systemPrompt) messages.push({ role: 'system', content: systemPrompt });
-        messages.push({ role: 'user', content: userMessage });
-        payload = { model, messages, stream };
-      } else if (format === 'claude') {
-        endpoint = '/v1/messages';
-        payload = { model, max_tokens: 1024, messages: [{ role: 'user', content: userMessage }], stream };
-        if (systemPrompt) payload.system = systemPrompt;
-      } else {
-        const action = stream ? 'streamGenerateContent' : 'generateContent';
-        endpoint = '/v1beta/models/' + encodeURIComponent(model || 'gemini-2.5-flash') + ':' + action;
-        payload = { contents: [{ role: 'user', parts: [{ text: userMessage }] }] };
-        if (systemPrompt) payload.systemInstruction = { parts: [{ text: systemPrompt }] };
-      }
-
-      const targetUrl = '/' + format + '/' + provider + endpoint;
-      output.style.display = 'block';
-      metaEl.textContent = 'Requesting ' + targetUrl + ' ...';
-      resultEl.textContent = '';
-      sendBtn.disabled = true;
-
-      const start = performance.now();
-      try {
-        const res = await fetch(targetUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + apiKey
-          },
-          body: JSON.stringify(payload)
-        });
-
-        const elapsed = Math.round(performance.now() - start);
-        metaEl.textContent = 'HTTP ' + res.status + ' • ' + elapsed + ' ms • ' + targetUrl;
-
-        if (!res.ok || !stream || !res.body) {
-          const text = await res.text();
-          try {
-            resultEl.textContent = JSON.stringify(JSON.parse(text), null, 2);
-          } catch {
-            resultEl.textContent = text;
-          }
-          return;
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuffer = '';
-        let collected = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
-          const chunks = sseBuffer.split(/\r?\n\r?\n/);
-          sseBuffer = chunks.pop() || '';
-          for (const frame of chunks) {
-            for (const line of frame.split(/\r?\n/)) {
-              if (!line.startsWith('data:')) continue;
-              const raw = line.slice(5).trim();
-              if (raw === '[DONE]') continue;
-              try {
-                const evt = JSON.parse(raw);
-                const token =
-                  evt.choices?.[0]?.delta?.content ??
-                  evt.delta?.text ??
-                  evt.candidates?.[0]?.content?.parts?.[0]?.text ??
-                  '';
-                if (token) {
-                  collected += token;
-                  resultEl.textContent = collected;
-                }
-              } catch {
-                // ignore partial frame
-              }
-            }
-          }
-        }
-        if (!collected) {
-          resultEl.textContent = sseBuffer || '(Stream completed with empty text)';
-        }
-      } catch (err) {
-        metaEl.textContent = 'Request Error';
-        resultEl.textContent = err.message;
-      } finally {
-        sendBtn.disabled = false;
-      }
-    }
-  </script>
+  <script>${scriptContent}</script>
 </body>
 </html>`;
 }

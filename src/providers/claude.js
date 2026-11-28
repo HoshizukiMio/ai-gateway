@@ -47,9 +47,18 @@ export async function makeRequest(requestBody, apiKey, endpoint = '/v1/messages'
 	const resolvedEndpoint = resolveEndpoint(config, endpoint, sourceFormat, method);
 	const url = appendQueryParams(config.baseURL + resolvedEndpoint, options.query);
 
+	const forwardedHeaders = {};
+	if (options.extraHeaders) {
+		for (const key of ['anthropic-version', 'anthropic-beta']) {
+			if (options.extraHeaders[key]) {
+				forwardedHeaders[key] = options.extraHeaders[key];
+			}
+		}
+	}
+
 	const headers = {
 		...config.requiredHeaders,
-		...(options.extraHeaders || {}),
+		...forwardedHeaders,
 		[config.authHeader]: config.authPrefix + apiKey,
 	};
 
@@ -75,13 +84,4 @@ export async function processResponse(response) {
 	}
 
 	return await response.json();
-}
-
-/**
- * Handle streaming response from Claude.
- * @param {Response} response
- * @returns {ReadableStream}
- */
-export function handleStream(response) {
-	return response.body;
 }

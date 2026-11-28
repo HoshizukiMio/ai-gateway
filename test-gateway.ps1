@@ -1,103 +1,81 @@
-# AI Gateway Test Script
-# This script tests basic functionality of the gateway
+﻿# AI Gateway Basic Test Script (v2.0)
 
 Write-Host "==================================" -ForegroundColor Cyan
-Write-Host "AI Gateway Testing" -ForegroundColor Cyan
+Write-Host "AI Gateway Testing (v2.0)" -ForegroundColor Cyan
 Write-Host "==================================" -ForegroundColor Cyan
 Write-Host ""
 
 $GATEWAY_URL = "http://127.0.0.1:8787"
 
-# Test 1: Invalid URL format
-Write-Host "Test 1: Invalid URL format (should fail)" -ForegroundColor Yellow
+# Test 1: Health endpoint
+Write-Host "Test 1: Health endpoint (/health)" -ForegroundColor Yellow
 try {
-    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/invalid" -Method POST -ErrorAction SilentlyContinue
+    $health = Invoke-RestMethod -Uri "$GATEWAY_URL/health" -Method GET -ErrorAction Stop
+    Write-Host "✓ /health ok: version=$($health.version), providers=$($health.providers)" -ForegroundColor Green
 } catch {
-    Write-Host "✓ Correctly rejected invalid URL" -ForegroundColor Green
-    Write-Host "  Error: $($_.Exception.Message)" -ForegroundColor Gray
+    Write-Host "✗ /health failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 Write-Host ""
 
-# Test 2: Missing API key
-Write-Host "Test 2: Missing API key (should fail)" -ForegroundColor Yellow
-$headers = @{
-    "Content-Type" = "application/json"
-}
-$body = @{
-    messages = @(
-        @{ role = "user"; content = "Hello" }
-    )
-} | ConvertTo-Json
-
+# Test 2: Providers metadata endpoint
+Write-Host "Test 2: Providers metadata (/api/providers)" -ForegroundColor Yellow
 try {
-    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/openai/openai/v1/chat/completions" `
-        -Method POST `
-        -Headers $headers `
-        -Body $body `
-        -ErrorAction SilentlyContinue
+    $meta = Invoke-RestMethod -Uri "$GATEWAY_URL/api/providers" -Method GET -ErrorAction Stop
+    $count = ($meta.providers | Get-Member -MemberType NoteProperty).Count
+    Write-Host "✓ /api/providers ok: $count providers loaded" -ForegroundColor Green
 } catch {
-    Write-Host "✓ Correctly rejected request without API key" -ForegroundColor Green
-    $errorContent = $_.ErrorDetails.Message | ConvertFrom-Json
-    Write-Host "  Error: $($errorContent.error.message)" -ForegroundColor Gray
+    Write-Host "✗ /api/providers failed: $($_.Exception.Message)" -ForegroundColor Red
 }
 Write-Host ""
 
-# Test 3: Invalid format
-Write-Host "Test 3: Invalid format (should fail)" -ForegroundColor Yellow
-$headers = @{
-    "Content-Type" = "application/json"
-    "Authorization" = "Bearer test-key"
-}
-
+# Test 3: Invalid URL format (400)
+Write-Host "Test 3: Invalid URL format (should return 400)" -ForegroundColor Yellow
 try {
-    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/invalidformat/openai/v1/chat/completions" `
-        -Method POST `
-        -Headers $headers `
-        -Body $body `
-        -ErrorAction SilentlyContinue
+    Invoke-WebRequest -Uri "$GATEWAY_URL/invalid" -Method POST -ErrorAction Stop | Out-Null
+} catch {
+    Write-Host "✓ Correctly rejected invalid URL ($($_.Exception.Response.StatusCode.value__))" -ForegroundColor Green
+}
+Write-Host ""
+
+# Test 4: Missing API key (401)
+Write-Host "Test 4: Missing API key (should return 401)" -ForegroundColor Yellow
+$headers = @{ "Content-Type" = "application/json" }
+$body = @{ messages = @(@{ role = "user"; content = "Hello" }) } | ConvertTo-Json
+try {
+    Invoke-WebRequest -Uri "$GATEWAY_URL/openai/openai/v1/chat/completions" -Method POST -Headers $headers -Body $body -ErrorAction Stop | Out-Null
+} catch {
+    Write-Host "✓ Correctly rejected missing API key ($($_.Exception.Response.StatusCode.value__))" -ForegroundColor Green
+}
+Write-Host ""
+
+# Test 5: Invalid format & provider
+Write-Host "Test 5: Invalid format / provider" -ForegroundColor Yellow
+$authHeaders = @{ "Content-Type" = "application/json"; "Authorization" = "Bearer test-key" }
+try {
+    Invoke-WebRequest -Uri "$GATEWAY_URL/invalidformat/openai/v1/chat/completions" -Method POST -Headers $authHeaders -Body $body -ErrorAction Stop | Out-Null
 } catch {
     Write-Host "✓ Correctly rejected invalid format" -ForegroundColor Green
-    $errorContent = $_.ErrorDetails.Message | ConvertFrom-Json
-    Write-Host "  Error: $($errorContent.error.message)" -ForegroundColor Gray
 }
-Write-Host ""
-
-# Test 4: Invalid provider
-Write-Host "Test 4: Invalid provider (should fail)" -ForegroundColor Yellow
 try {
-    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/openai/invalidprovider/v1/chat/completions" `
-        -Method POST `
-        -Headers $headers `
-        -Body $body `
-        -ErrorAction SilentlyContinue
+    Invoke-WebRequest -Uri "$GATEWAY_URL/openai/invalidprovider/v1/chat/completions" -Method POST -Headers $authHeaders -Body $body -ErrorAction Stop | Out-Null
 } catch {
     Write-Host "✓ Correctly rejected invalid provider" -ForegroundColor Green
-    $errorContent = $_.ErrorDetails.Message | ConvertFrom-Json
-    Write-Host "  Error: $($errorContent.error.message)" -ForegroundColor Gray
 }
 Write-Host ""
 
-# Test 5: CORS preflight
-Write-Host "Test 5: CORS preflight (should succeed)" -ForegroundColor Yellow
+# Test 6: CORS preflight
+Write-Host "Test 6: CORS preflight (should return 204)" -ForegroundColor Yellow
 try {
-    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/openai/openai/v1/chat/completions" `
-        -Method OPTIONS `
-        -ErrorAction Stop
+    $response = Invoke-WebRequest -Uri "$GATEWAY_URL/openai/openai/v1/chat/completions" -Method OPTIONS -ErrorAction Stop
     if ($response.StatusCode -eq 204) {
-        Write-Host "✓ CORS preflight successful" -ForegroundColor Green
-        Write-Host "  Status: $($response.StatusCode)" -ForegroundColor Gray
+        Write-Host "✓ CORS preflight successful (204)" -ForegroundColor Green
     }
 } catch {
     Write-Host "✗ CORS preflight failed" -ForegroundColor Red
 }
 Write-Host ""
 
-Write-Host "==================================" -ForegroundColor Cyan
-Write-Host "Basic Tests Complete!" -ForegroundColor Cyan
-Write-Host "==================================" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "Note: To test with real API keys, run:" -ForegroundColor Yellow
+Write-Host "Note: To test with a real API key, run:" -ForegroundColor Yellow
 Write-Host '  $headers = @{ "Authorization" = "Bearer YOUR_OPENAI_KEY"; "Content-Type" = "application/json" }' -ForegroundColor Gray
-Write-Host '  $body = @{ model = "gpt-3.5-turbo"; messages = @(@{ role = "user"; content = "Hello" }) } | ConvertTo-Json' -ForegroundColor Gray
+Write-Host '  $body = @{ model = "gpt-4o-mini"; messages = @(@{ role = "user"; content = "Hello" }) } | ConvertTo-Json' -ForegroundColor Gray
 Write-Host '  Invoke-RestMethod -Uri "http://127.0.0.1:8787/openai/openai/v1/chat/completions" -Method POST -Headers $headers -Body $body' -ForegroundColor Gray
-Write-Host ""

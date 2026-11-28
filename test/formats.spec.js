@@ -156,4 +156,84 @@ describe('Format Converters', () => {
 		expect(() => convertRequest({}, 'claude', 'gemini')).toThrow(/messages/);
 		expect(() => convertRequest({}, 'gemini', 'openai')).toThrow(/contents/);
 	});
+
+	it('handles tool_choice none, omits stream_options, merges Gemini turns, sanitizes schemas, and preserves parallel tool IDs', () => {
+		const oaiToClaude = convertRequest(
+			{
+				messages: [{ role: 'user', content: 'hi' }],
+				tool_choice: 'none',
+			},
+			'openai',
+			'claude'
+		);
+		expect(oaiToClaude.tool_choice).toEqual({ type: 'none' });
+
+		const claudeToOai = convertRequest(
+			{
+				messages: [{ role: 'user', content: 'hi' }],
+				stream: true,
+			},
+			'claude',
+			'mistral'
+		);
+		expect(claudeToOai.stream).toBe(true);
+		expect(claudeToOai.stream_options).toBeUndefined();
+
+		const claudeToGem = convertRequest(
+			{
+				messages: [
+					{ role: 'user', content: 'part1' },
+					{ role: 'user', content: 'part2' },
+				],
+				tools: [
+					{
+						name: 'lookup',
+						input_schema: {
+							$schema: 'http://json-schema.org/draft-07/schema#',
+							type: 'object',
+							additionalProperties: false,
+							properties: {
+								additionalProperties: { type: 'string' },
+							},
+						},
+					},
+				],
+			},
+			'claude',
+			'gemini'
+		);
+		expect(claudeToGem.contents).toHaveLength(1);
+		expect(claudeToGem.contents[0].parts).toEqual([{ text: 'part1' }, { text: 'part2' }]);
+		const declSchema = claudeToGem.tools[0].functionDeclarations[0].parameters;
+		expect(declSchema.$schema).toBeUndefined();
+		expect(declSchema.additionalProperties).toBeUndefined();
+		expect(declSchema.properties.additionalProperties).toEqual({ type: 'string' });
+
+		const gemParallelTools = convertRequest(
+			{
+				contents: [
+					{
+						role: 'model',
+						parts: [
+							{ functionCall: { name: 'weather', args: { city: 'A' } } },
+							{ functionCall: { name: 'weather', args: { city: 'B' } } },
+						],
+					},
+					{
+						role: 'user',
+						parts: [
+							{ functionResponse: { name: 'weather', response: { temp: 10 } } },
+							{ functionResponse: { name: 'weather', response: { temp: 20 } } },
+						],
+					},
+				],
+			},
+			'gemini',
+			'openai'
+		);
+		const callIds = gemParallelTools.messages[0].tool_calls.map((tc) => tc.id);
+		expect(callIds[0]).not.toBe(callIds[1]);
+		expect(gemParallelTools.messages[1].tool_call_id).toBe(callIds[0]);
+		expect(gemParallelTools.messages[2].tool_call_id).toBe(callIds[1]);
+	});
 });

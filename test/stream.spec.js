@@ -98,4 +98,21 @@ describe('Cross-Format SSE Streaming', () => {
 		expect(output).toContain('"finishReason":"STOP"');
 		expect(output).toContain('"totalTokenCount":9');
 	});
+
+	it('preserves trailing OpenAI usage-only chunks (choices: []) in OpenAI -> Claude and OpenAI -> Gemini', async () => {
+		const chunks = [
+			'data: {"id":"1","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"}}]}\n\n',
+			'data: {"id":"1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+			'data: {"id":"1","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}\n\n',
+			'data: [DONE]\n\n',
+		];
+
+		const claudeOut = await runStream(chunks, 'openai', 'claude', 'gpt-4o-mini');
+		expect(claudeOut).toContain('"output_tokens":7');
+		expect(claudeOut).toContain('"stop_reason":"end_turn"');
+
+		const geminiOut = await runStream(chunks, 'openai', 'gemini', 'gpt-4o-mini');
+		expect(geminiOut).toContain('"finishReason":"STOP"');
+		expect(geminiOut).toContain('"totalTokenCount":18');
+	});
 });

@@ -27,7 +27,8 @@ export function resolveEndpoint(
 	isStreaming = false
 ) {
 	const normalizedMethod = method.toUpperCase();
-	const encodedModel = encodeURIComponent(model || config.defaultModel);
+	const cleanModel = (model || config.defaultModel).replace(/^models\//, '');
+	const encodedModel = encodeURIComponent(cleanModel);
 
 	if (normalizedMethod === 'GET') {
 		if (endpoint === '/v1/models') {
@@ -133,13 +134,4 @@ export async function processResponse(response) {
 	}
 
 	return await response.json();
-}
-
-/**
- * Handle streaming response from Gemini.
- * @param {Response} response
- * @returns {ReadableStream}
- */
-export function handleStream(response) {
-	return response.body;
 }

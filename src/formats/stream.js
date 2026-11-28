@@ -47,6 +47,7 @@ function createConverterState(sourceFormat, targetFormat, model) {
 		inputTokens: 0,
 		outputTokens: 0,
 		finishReason: null,
+		pendingGeminiFinish: null,
 	};
 
 	const openAIChunk = (delta, finishReason = null, usage = null) => {
@@ -134,6 +135,26 @@ function createConverterState(sourceFormat, targetFormat, model) {
 					} else if (targetFormat === 'claude') {
 						emitClaudeFinish(emit, state.finishReason || 'end_turn');
 					} else if (targetFormat === 'gemini') {
+						if (state.pendingGeminiFinish) {
+							const payload = {
+								candidates: [
+									{
+										content: { role: 'model', parts: [] },
+										finishReason: state.pendingGeminiFinish,
+										index: 0,
+									},
+								],
+							};
+							if (state.inputTokens || state.outputTokens) {
+								payload.usageMetadata = {
+									promptTokenCount: state.inputTokens,
+									candidatesTokenCount: state.outputTokens,
+									totalTokenCount: state.inputTokens + state.outputTokens,
+								};
+							}
+							state.pendingGeminiFinish = null;
+							emit(formatSseData(payload));
+						}
 						state.finished = true;
 					}
 				}
@@ -293,7 +314,13 @@ function createConverterState(sourceFormat, targetFormat, model) {
 					state.outputTokens = parsed.usage.completion_tokens ?? state.outputTokens;
 				}
 				const choice = parsed.choices?.[0];
-				if (!choice) return;
+				if (!choice) {
+					// Trailing usage-only chunk arrives with choices: [] right before [DONE]
+					if (parsed.usage && state.finishReason && !state.finished) {
+						emitClaudeFinish(emit, state.finishReason);
+					}
+					return;
+				}
 
 				ensureClaudeMessageStart(emit);
 
@@ -364,7 +391,10 @@ function createConverterState(sourceFormat, targetFormat, model) {
 
 				if (choice.finish_reason) {
 					state.finishReason = openAIFinishToClaude(choice.finish_reason);
-					emitClaudeFinish(emit, state.finishReason);
+					// Defer emitClaudeFinish until trailing usage chunk / [DONE] / flush unless usage is already present
+					if (parsed.usage && !state.finished) {
+						emitClaudeFinish(emit, state.finishReason);
+					}
 				}
 				return;
 			}
@@ -451,7 +481,30 @@ function createConverterState(sourceFormat, targetFormat, model) {
 					state.outputTokens = parsed.usage.completion_tokens ?? state.outputTokens;
 				}
 				const choice = parsed.choices?.[0];
-				if (!choice) return;
+				if (!choice) {
+					if (parsed.usage && state.pendingGeminiFinish && !state.finished) {
+						const finishReason = state.pendingGeminiFinish;
+						state.pendingGeminiFinish = null;
+						state.finished = true;
+						emit(
+							formatSseData({
+								candidates: [
+									{
+										content: { role: 'model', parts: [] },
+										finishReason,
+										index: 0,
+									},
+								],
+								usageMetadata: {
+									promptTokenCount: state.inputTokens,
+									candidatesTokenCount: state.outputTokens,
+									totalTokenCount: state.inputTokens + state.outputTokens,
+								},
+							})
+						);
+					}
+					return;
+				}
 
 				const delta = choice.delta || {};
 				const parts = [];
@@ -496,8 +549,14 @@ function createConverterState(sourceFormat, targetFormat, model) {
 						}
 					}
 					state.toolCalls.clear();
-					candidate.finishReason = openAIFinishToGemini(choice.finish_reason);
-					state.finished = true;
+					const mappedFinish = openAIFinishToGemini(choice.finish_reason);
+					if (parsed.usage) {
+						candidate.finishReason = mappedFinish;
+						state.finished = true;
+					} else {
+						// Hold finishReason briefly in case a trailing usage-only chunk arrives next
+						state.pendingGeminiFinish = mappedFinish;
+					}
 				}
 
 				if (parts.length === 0 && !candidate.finishReason) {
@@ -600,6 +659,26 @@ function createConverterState(sourceFormat, targetFormat, model) {
 					emit(formatSseData('[DONE]'));
 				} else if (targetFormat === 'claude' && state.started) {
 					emitClaudeFinish(emit, state.finishReason || 'end_turn');
+				} else if (targetFormat === 'gemini' && state.pendingGeminiFinish) {
+					const payload = {
+						candidates: [
+							{
+								content: { role: 'model', parts: [] },
+								finishReason: state.pendingGeminiFinish,
+								index: 0,
+							},
+						],
+					};
+					if (state.inputTokens || state.outputTokens) {
+						payload.usageMetadata = {
+							promptTokenCount: state.inputTokens,
+							candidatesTokenCount: state.outputTokens,
+							totalTokenCount: state.inputTokens + state.outputTokens,
+						};
+					}
+					state.pendingGeminiFinish = null;
+					state.finished = true;
+					emit(formatSseData(payload));
 				}
 			}
 		},

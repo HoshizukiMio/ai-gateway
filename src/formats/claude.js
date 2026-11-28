@@ -9,6 +9,8 @@ import {
 	openAIFinishToClaude,
 	geminiFinishToClaude,
 	normalizeContentToText,
+	sanitizeGeminiSchema,
+	mergeConsecutiveGeminiContents,
 } from './helpers.js';
 
 /**
@@ -154,9 +156,6 @@ export function toOpenAI(claudeRequest) {
 	if (stop_sequences !== undefined) openaiRequest.stop = stop_sequences;
 	if (stream !== undefined) {
 		openaiRequest.stream = stream;
-		if (stream) {
-			openaiRequest.stream_options = { include_usage: true };
-		}
 	}
 
 	if (Array.isArray(tools) && tools.length > 0) {
@@ -255,10 +254,12 @@ export function toGemini(claudeRequest) {
 				}
 			}
 			contents.push({ role, parts: parts.length > 0 ? parts : [{ text: '' }] });
+		} else {
+			contents.push({ role, parts: [{ text: '' }] });
 		}
 	}
 
-	const geminiRequest = { contents };
+	const geminiRequest = { contents: mergeConsecutiveGeminiContents(contents) };
 
 	const systemText = extractClaudeSystemText(system);
 	if (systemText) {
@@ -281,7 +282,7 @@ export function toGemini(claudeRequest) {
 				functionDeclarations: tools.map((t) => ({
 					name: t.name,
 					description: t.description || '',
-					parameters: t.input_schema,
+					parameters: t.input_schema ? sanitizeGeminiSchema(t.input_schema) : undefined,
 				})),
 			},
 		];

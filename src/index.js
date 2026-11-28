@@ -37,31 +37,43 @@ export default {
 		}
 
 		const url = new URL(request.url);
+		const httpMethod = request.method.toUpperCase();
 
-		// Web UI
-		if (url.pathname === '/' || url.pathname === '') {
-			const html = generateUI(PROVIDERS);
-			return new Response(html, {
-				headers: {
-					'Content-Type': 'text/html; charset=UTF-8',
-				},
-			});
+		// Silence browser favicon requests cleanly
+		if (url.pathname === '/favicon.ico') {
+			return new Response(null, { status: 204 });
 		}
 
-		// Health check endpoint
-		if (url.pathname === '/health') {
-			return createJsonResponse({
-				status: 'ok',
-				service: 'ai-gateway',
-				version: GATEWAY_VERSION,
-				timestamp: new Date().toISOString(),
-				providers: getAllProviders().length,
-				formats: getAllFormats(),
-			});
-		}
+		// Built-in gateway endpoints only allow GET and HEAD
+		if (url.pathname === '/' || url.pathname === '' || url.pathname === '/health' || url.pathname === '/api/providers') {
+			if (httpMethod !== 'GET' && httpMethod !== 'HEAD') {
+				return createErrorResponse(405, `Unsupported HTTP method: ${httpMethod}. Allowed methods: GET, HEAD`, 'method_not_allowed');
+			}
 
-		// Providers metadata endpoint
-		if (url.pathname === '/api/providers') {
+			if (url.pathname === '/' || url.pathname === '') {
+				const html = generateUI(PROVIDERS);
+				return new Response(httpMethod === 'HEAD' ? null : html, {
+					headers: {
+						'Content-Type': 'text/html; charset=UTF-8',
+					},
+				});
+			}
+
+			if (url.pathname === '/health') {
+				const payload = {
+					status: 'ok',
+					service: 'ai-gateway',
+					version: GATEWAY_VERSION,
+					timestamp: new Date().toISOString(),
+					providers: getAllProviders().length,
+					formats: getAllFormats(),
+				};
+				if (httpMethod === 'HEAD') {
+					return addCorsHeaders(new Response(null, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
+				}
+				return createJsonResponse(payload);
+			}
+
 			const providers = Object.fromEntries(
 				Object.entries(PROVIDERS).map(([key, cfg]) => [
 					key,
@@ -83,6 +95,9 @@ export default {
 				])
 			);
 
+			if (httpMethod === 'HEAD') {
+				return addCorsHeaders(new Response(null, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
+			}
 			return createJsonResponse({
 				version: GATEWAY_VERSION,
 				formats: getAllFormats(),
@@ -123,14 +138,8 @@ export default {
 					}
 				}
 
-				const bodyText = await providerResponse.text();
-				const contentType = providerResponse.headers.get('Content-Type') || 'application/json; charset=utf-8';
-				return addCorsHeaders(
-					new Response(bodyText, {
-						status: providerResponse.status,
-						headers: { 'Content-Type': contentType },
-					})
-				);
+				// Pass through directly to preserve binary streams and upstream headers
+				return addCorsHeaders(providerResponse);
 			}
 
 			// Parse POST body
@@ -152,6 +161,9 @@ export default {
 					convertedRequest = convertRequest(requestBody, format, provider);
 					if (!convertedRequest.model && nativeFormat !== 'gemini') {
 						convertedRequest.model = model;
+					}
+					if (isStreaming && nativeFormat !== 'gemini') {
+						convertedRequest.stream = true;
 					}
 				} else {
 					convertedRequest = deepClone(requestBody);

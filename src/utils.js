@@ -183,22 +183,6 @@ export async function parseRequestBody(request) {
 }
 
 /**
- * Build URL with query parameters.
- * @param {string} baseUrl
- * @param {Object} params
- * @returns {string}
- */
-export function buildUrl(baseUrl, params = {}) {
-	const url = new URL(baseUrl);
-	Object.entries(params).forEach(([key, value]) => {
-		if (value !== undefined && value !== null && value !== '') {
-			url.searchParams.set(key, String(value));
-		}
-	});
-	return url.toString();
-}
-
-/**
  * Determine whether the request expects an SSE stream.
  * @param {Object} body
  * @param {string} [endpoint]
@@ -279,19 +263,6 @@ export function replaceTemplateVars(template, vars) {
 		result = result.replace(`{${key}}`, value);
 	});
 	return result;
-}
-
-/**
- * Validate that required fields exist in an object.
- * @param {Object} obj
- * @param {string[]} requiredFields
- */
-export function validateRequiredFields(obj, requiredFields) {
-	for (const field of requiredFields) {
-		if (!(field in obj) || obj[field] === undefined || obj[field] === null) {
-			throw new Error(`Missing required field: ${field}`);
-		}
-	}
 }
 
 /**

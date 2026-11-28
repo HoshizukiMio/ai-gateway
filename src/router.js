@@ -108,13 +108,18 @@ export function validateRequest(request) {
 	}
 
 	const extraHeaders = {};
-	const anthropicVersion = request.headers.get('anthropic-version');
-	if (anthropicVersion) {
-		extraHeaders['anthropic-version'] = anthropicVersion;
-	}
-	const anthropicBeta = request.headers.get('anthropic-beta');
-	if (anthropicBeta) {
-		extraHeaders['anthropic-beta'] = anthropicBeta;
+	for (const headerName of [
+		'anthropic-version',
+		'anthropic-beta',
+		'openai-organization',
+		'openai-project',
+		'http-referer',
+		'x-title',
+	]) {
+		const val = request.headers.get(headerName);
+		if (val) {
+			extraHeaders[headerName] = val;
+		}
 	}
 
 	return {

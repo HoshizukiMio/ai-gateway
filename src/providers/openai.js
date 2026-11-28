@@ -62,8 +62,18 @@ export async function makeRequest(providerName, requestBody, apiKey, endpoint = 
 	const resolvedEndpoint = resolveEndpoint(config, endpoint, sourceFormat, method);
 	const url = appendQueryParams(config.baseURL + resolvedEndpoint, options.query);
 
+	const forwardedHeaders = {};
+	if (options.extraHeaders) {
+		for (const key of ['openai-organization', 'openai-project', 'http-referer', 'x-title']) {
+			if (options.extraHeaders[key]) {
+				forwardedHeaders[key] = options.extraHeaders[key];
+			}
+		}
+	}
+
 	const headers = {
 		...config.requiredHeaders,
+		...forwardedHeaders,
 		[config.authHeader]: config.authPrefix + apiKey,
 	};
 
@@ -90,13 +100,4 @@ export async function processResponse(response, providerName = 'openai') {
 	}
 
 	return await response.json();
-}
-
-/**
- * Handle streaming response.
- * @param {Response} response
- * @returns {ReadableStream}
- */
-export function handleStream(response) {
-	return response.body;
 }
